@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Additive SQLite migration tools. Never modifies or removes source JSON files."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parent.parent
+SCHEMA = Path(__file__).with_name("schema.sql")
+SOURCE_NAMES = ("strava-data.json", "weather-data.json", "race-analysis.json")
+SCHEMA_VERSION = 1
+
+
+def sha256(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def canonical_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def read_only(database):
+    connection = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def require_schema(connection):
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    if version != SCHEMA_VERSION:
+        raise ValueError(f"Unsupported database version {version}; expected {SCHEMA_VERSION}. No automatic upgrade attempted.")
+
+
+def load_sources(source_directory):
+    sources = {}
+    parsed = {}
+    for name in SOURCE_NAMES:
+        raw = (source_directory / name).read_bytes()
+        value = json.loads(raw)
+        if not isinstance(value, list):
+            raise ValueError(f"{name} must contain an array")
+        sources[name] = raw
+        parsed[name] = value
+    old_backup = source_directory / "strava-data.before-repair.json.bak"
+    if old_backup.exists():
+        sources[old_backup.name] = old_backup.read_bytes()
+    activities = parsed["strava-data.json"]
+    if not activities:
+        raise ValueError("Refusing an empty activity import; inspect the source first")
+    seen = set()
+    rows = []
+    for index, activity in enumerate(activities):
+        if not isinstance(activity, dict):
+            raise ValueError(f"Activity at index {index} is not an object")
+        activity_id = activity.get("id")
+        if type(activity_id) is not int or not 0 < activity_id <= 2**63 - 1 or activity.get("errors"):
+            raise ValueError(f"Invalid activity at index {index}; source left untouched")
+        if activity_id in seen:
+            raise ValueError(f"Duplicate activity ID {activity_id}; resolve explicitly before importing")
+        seen.add(activity_id)
+        payload = canonical_json(activity)
+        rows.append((index, activity_id, sha256(payload.encode("utf8")), payload))
+    return sources, rows
+
+
+def import_data(source_directory, database, archive_directory):
+    source_directory = Path(source_directory).resolve()
+    database = Path(database).resolve()
+    archive_directory = Path(archive_directory).resolve()
+    # Validate everything before creating or changing the database.
+    sources, rows = load_sources(source_directory)
+    if database.exists():
+        with read_only(database) as existing:
+            require_schema(existing)
+    timestamp = datetime.now(timezone.utc).isoformat()
+    snapshot = archive_directory / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:12])
+    snapshot.mkdir(parents=True, exist_ok=False)
+    manifest = {
+        "created_at": timestamp,
+        "source_directory": str(source_directory),
+        "activity_count": len(rows),
+        "sources": {name: {"sha256": sha256(raw), "byte_count": len(raw)} for name, raw in sources.items()},
+    }
+    for name, raw in sources.items():
+        with (snapshot / name).open("xb") as output:
+            output.write(raw)
+    with (snapshot / "manifest.json").open("x") as output:
+        json.dump(manifest, output, indent=2)
+        output.write("\n")
+    # Detect edits during the snapshot operation. The snapshot remains for diagnosis.
+    for name, raw in sources.items():
+        if (source_directory / name).read_bytes() != raw:
+            raise ValueError(f"{name} changed during import; database was not changed. Retry when writes have stopped.")
+    if database.exists():
+        backup_path = snapshot / "database-before-import.sqlite3"
+        with read_only(database) as existing, sqlite3.connect(backup_path) as backup:
+            existing.backup(backup)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            # An unrelated existing DB must never be initialized as ours.
+            if connection.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]:
+                raise ValueError("Database already contains an unknown schema")
+            connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA.read_text() + "\nCOMMIT;")
+        require_schema(connection)
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                "INSERT INTO import_runs(created_at, snapshot_directory, activity_count) VALUES (?, ?, ?)",
+                (timestamp, str(snapshot), len(rows)),
+            )
+            import_id = cursor.lastrowid
+            for name, details in manifest["sources"].items():
+                connection.execute("INSERT INTO import_sources VALUES (?, ?, ?, ?)",
+                                   (import_id, name, details["sha256"], details["byte_count"]))
+            for index, activity_id, digest, payload in rows:
+                connection.execute("INSERT INTO activities VALUES (?, ?) ON CONFLICT(activity_id) DO NOTHING",
+                                   (activity_id, import_id))
+                connection.execute("INSERT INTO activity_versions VALUES (?, ?, ?, ?) ON CONFLICT(activity_id, payload_sha256) DO NOTHING",
+                                   (activity_id, digest, payload, import_id))
+                connection.execute("INSERT INTO import_activities VALUES (?, ?, ?, ?)",
+                                   (import_id, index, activity_id, digest))
+            if connection.execute("PRAGMA foreign_key_check").fetchall():
+                raise ValueError("Import failed foreign-key validation")
+        return {"import_id": import_id, "imported_activities": len(rows), "database": str(database), "snapshot": str(snapshot)}
+    finally:
+        connection.close()
+
+
+def inspect_database(database):
+    with read_only(database) as connection:
+        require_schema(connection)
+        counts = {table: connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                  for table in ("activities", "activity_versions", "import_runs", "weather", "race_analysis")}
+        integrity = [row[0] for row in connection.execute("PRAGMA integrity_check")]
+        foreign_keys = [list(row) for row in connection.execute("PRAGMA foreign_key_check")]
+        snapshots = []
+        for row in connection.execute("SELECT s.*, r.snapshot_directory FROM import_sources s JOIN import_runs r ON r.id=s.import_id"):
+            path = Path(row["snapshot_directory"]) / row["filename"]
+            valid = path.is_file() and sha256(path.read_bytes()) == row["sha256"]
+            snapshots.append({"import_id": row["import_id"], "filename": row["filename"], "hash_matches": valid})
+        return {"counts": counts, "integrity": integrity, "foreign_key_errors": foreign_keys,
+                "snapshots": snapshots, "ok": integrity == ["ok"] and not foreign_keys and all(s["hash_matches"] for s in snapshots)}
+
+
+def history(database, activity_id):
+    with read_only(database) as connection:
+        require_schema(connection)
+        rows = connection.execute("""
+            SELECT ia.import_id, ia.source_index, r.created_at, r.snapshot_directory,
+                   v.payload_sha256, v.payload_json
+            FROM import_activities ia JOIN import_runs r ON r.id=ia.import_id
+            JOIN activity_versions v USING (activity_id, payload_sha256)
+            WHERE ia.activity_id=? ORDER BY ia.import_id
+        """, (activity_id,)).fetchall()
+        return [{**dict(row), "payload_json": json.loads(row["payload_json"])} for row in rows]
+
+
+def export_activities(database, output, import_id=None):
+    with read_only(database) as connection:
+        require_schema(connection)
+        if import_id is None:
+            rows = connection.execute("SELECT payload_json FROM current_activities ORDER BY activity_id")
+        else:
+            if not connection.execute("SELECT 1 FROM import_runs WHERE id=?", (import_id,)).fetchone():
+                raise ValueError(f"Unknown import {import_id}")
+            rows = connection.execute("""
+                SELECT v.payload_json FROM import_activities ia
+                JOIN activity_versions v USING(activity_id, payload_sha256)
+                WHERE ia.import_id=? ORDER BY ia.source_index
+            """, (import_id,))
+        activities = [json.loads(row[0]) for row in rows]
+    # Never overwrite an existing file, including an original source file.
+    with Path(output).open("x") as destination:
+        json.dump(activities, destination, ensure_ascii=False, allow_nan=False)
+    return {"exported_activities": len(activities), "output": str(Path(output).resolve())}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--database", type=Path, default=ROOT / "data" / "running.sqlite3")
+    commands = parser.add_subparsers(dest="command", required=True)
+    importer = commands.add_parser("import", help="Snapshot originals and import activities; never delete records")
+    importer.add_argument("--source-directory", type=Path, default=ROOT)
+    importer.add_argument("--archive-directory", type=Path, default=ROOT / "data" / "archive")
+    commands.add_parser("inspect", help="Read-only integrity, count and archive hash checks")
+    historian = commands.add_parser("history", help="Read-only activity versions and import provenance")
+    historian.add_argument("activity_id", type=int)
+    exporter = commands.add_parser("export", help="Export activities to a NEW file; refuses overwrite")
+    exporter.add_argument("--output", type=Path, required=True)
+    exporter.add_argument("--import-id", type=int, help="Restore an import's original order; default is latest known version per ID")
+    args = parser.parse_args()
+    try:
+        if args.command == "import":
+            result = import_data(args.source_directory, args.database, args.archive_directory)
+        elif args.command == "inspect":
+            result = inspect_database(args.database)
+        elif args.command == "history":
+            result = history(args.database, args.activity_id)
+        else:
+            result = export_activities(args.database, args.output, args.import_id)
+        print(json.dumps(result, indent=2))
+        if args.command == "inspect" and not result["ok"]:
+            return 1
+    except (OSError, ValueError, sqlite3.Error) as error:
+        print(f"Storage operation failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

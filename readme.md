@@ -4,6 +4,11 @@
 
 ![Example Graph](./Resources/Preview.png)
 
+### SQLite migration
+
+An additive SQLite import is available for review. The app still uses its JSON
+files. See [storage commands, provenance, and recovery](./docs/storage.md).
+
 ### Feature Ideas:
 
 -   [x] Improve file structure

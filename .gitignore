@@ -10,3 +10,7 @@ package-lock.json
 .env
 .vscode/launch.json
 .DS_Store
+
+# Private database, complete source snapshots, and database backups.
+/data/
+__pycache__/
