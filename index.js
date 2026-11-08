@@ -4,16 +4,56 @@ const fsp = fs.promises;
 const fetch = require("node-fetch");
 const app = express();
 require("dotenv").config();
-let config;
+let config = JSON.parse(fs.readFileSync("config.json", "utf8"));
+let updateInProgress = false;
 
 const server = app.listen(3000, () => {
     console.log("Listening at 3000");
 });
 
-fs.readFile("config.json", "utf8", (err, data) => {
-    if (err) throw err;
-    config = JSON.parse(data);
-});
+async function saveTokens(tokens) {
+    config.generated_token = tokens.access_token;
+    config.refresh_token = tokens.refresh_token || config.refresh_token;
+    config.expires_at = tokens.expires_at;
+    await fsp.writeFile("config.json", JSON.stringify(config));
+}
+
+async function exchangeTokens(parameters) {
+    const resp = await fetch("https://www.strava.com/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client_id: config.client_id, client_secret: config.client_secret, ...parameters }),
+    });
+    const tokens = await resp.json();
+    if (!resp.ok || !tokens.access_token) {
+        const error = new Error("Strava token exchange failed");
+        error.status = resp.ok ? 502 : resp.status;
+        throw error;
+    }
+    await saveTokens(tokens);
+    return tokens;
+}
+
+async function stravaGet(path, retry = true) {
+    if (retry && config.refresh_token && config.expires_at <= Date.now() / 1000 + 60) {
+        await exchangeTokens({ grant_type: "refresh_token", refresh_token: config.refresh_token });
+    }
+    const resp = await fetch(`https://www.strava.com/api/v3/${path}`, {
+        headers: { Authorization: `Bearer ${config.generated_token}` },
+    });
+    if (resp.status === 401 && retry && config.refresh_token) {
+        await exchangeTokens({ grant_type: "refresh_token", refresh_token: config.refresh_token });
+        return stravaGet(path, false);
+    }
+    const json = await resp.json();
+    if (!resp.ok || json.errors) {
+        const error = new Error(json.message || "Strava request failed");
+        error.status = resp.ok ? 502 : resp.status;
+        error.details = json.errors;
+        throw error;
+    }
+    return json;
+}
 
 app.use(express.static("public"));
 app.use(
@@ -34,87 +74,60 @@ app.get("/quit", async (request, response) => {
 });
 
 app.get("/update", async (request, response) => {
-    let STRAVA_DATA = JSON.parse(await fsp.readFile("strava-data.json", "utf8"));
-    let WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
-
-    STRAVA_DATA = STRAVA_DATA.filter(e => !e.errors);
-    //WEATHER_DATA = WEATHER_DATA.filter((e, i) => STRAVA_DATA[i] && !STRAVA_DATA[i].errors);
-
-    let most_recent_id = STRAVA_DATA[0].id;
-    let page = 1;
-    let found = false;
-    let ids = [];
-
-    //get all the ids of the activities from the list until we get to the last one in the database
-    while (!found) {
-        const resp = await fetch(`https://www.strava.com/api/v3/athlete/activities?access_token=${config.generated_token}&per_page=200&page=${page}`); //list of 200 activities
-        console.log(`https://www.strava.com/api/v3/athlete/activities?access_token=${config.generated_token}&per_page=200&page=${page}`);
-        const json = await resp.json();
-
-        if (json.length == 0) {
-            //got to the end, never found it: we're done
-            console.log("reached end of list");
-            break;
-        }
-
-        if (json.errors) {
-            //need to fix code
-            console.log(json.errors);
-            response.json(json);
-            return;
-        }
-
-        for (let i = 0; i < json.length; i++) {
-            //add all the ids to the list until we find it
-            if (json[i].id == most_recent_id) {
-                found = true;
-                break;
-            }
-
-            ids.push(json[i].id);
-        }
-
-        page++;
+    if (updateInProgress) {
+        return response.status(409).json({ message: "An update is already running" });
     }
-
-    console.log(ids);
-
-    for (let i = ids.length - 1; i >= 0; i--) {
-        const stravaResp = await fetch(`https://www.strava.com/api/v3/activities/${ids[i]}?access_token=${config.generated_token}`);
-        const stravaJson = await stravaResp.json();
-        if (WEATHER_DATA.length < STRAVA_DATA.length + 1) {
-            if (stravaJson.start_latlng) {
-                const weatherResp = await fetch(`https://api.darksky.net/forecast/${process.env.WEATHER_KEY}/${stravaJson.start_latlng[0]},${stravaJson.start_latlng[1]},${new Date(stravaJson.start_date).valueOf() / 1000}`);
-                const weatherJson = await weatherResp.json();
-                WEATHER_DATA.unshift(weatherJson.currently);
-            } else {
-                WEATHER_DATA.unshift({
-                    error: "No location data",
-                });
+    updateInProgress = true;
+    let STRAVA_DATA;
+    let changed = false;
+    try {
+        STRAVA_DATA = JSON.parse(await fsp.readFile("strava-data.json", "utf8"));
+        const WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
+        const mostRecentId = STRAVA_DATA.length ? STRAVA_DATA[0].id : null;
+        const existingIds = new Set(STRAVA_DATA.map(activity => activity.id));
+        const ids = [];
+        let found = false;
+        for (let page = 1; !found; page++) {
+            const activities = await stravaGet(`athlete/activities?per_page=200&page=${page}`);
+            if (!Array.isArray(activities)) throw new Error("Invalid Strava activity list");
+            if (!activities.length) break;
+            for (const activity of activities) {
+                if (activity.id === mostRecentId) {
+                    found = true;
+                    break;
+                }
+                if (!existingIds.has(activity.id)) {
+                    ids.push(activity.id);
+                    existingIds.add(activity.id);
+                }
             }
-            console.log(WEATHER_DATA[WEATHER_DATA.length - 1]);
         }
-
-        STRAVA_DATA.unshift(stravaJson);
-    }
-
-    if (ids.length > 0) {
-        await fsp.writeFile("strava-data.json", JSON.stringify(STRAVA_DATA));
-        console.log("Strava Data Updated Successfully");
-
-        await fsp.writeFile("weather-data.json", JSON.stringify(WEATHER_DATA));
-        console.log("Weather Data Updated Successfully");
-
-        response.json({
-            strava: STRAVA_DATA,
-            weather: WEATHER_DATA,
-        });
-    } else {
-        console.log("Everything is already up do date");
-        response.json({
-            strava: STRAVA_DATA,
-            weather: WEATHER_DATA,
-        });
+        // Oldest first: a later update can resume from the latest saved success.
+        for (let i = ids.length - 1; i >= 0; i--) {
+            const activity = await stravaGet(`activities/${ids[i]}`);
+            if (activity.id !== ids[i]) throw new Error("Invalid Strava activity response");
+            STRAVA_DATA.unshift(activity);
+            changed = true;
+        }
+        if (changed) {
+            await fsp.writeFile("strava-data.json.tmp", JSON.stringify(STRAVA_DATA));
+            await fsp.rename("strava-data.json.tmp", "strava-data.json");
+            changed = false;
+        }
+        response.json({ strava: STRAVA_DATA, weather: WEATHER_DATA });
+    } catch (error) {
+        // Preserve successful downloads when a later request hits a limit.
+        if (changed) {
+            try {
+                await fsp.writeFile("strava-data.json.tmp", JSON.stringify(STRAVA_DATA));
+                await fsp.rename("strava-data.json.tmp", "strava-data.json");
+            } catch (saveError) {
+                console.error("Could not save partial Strava update:", saveError.message);
+            }
+        }
+        response.status(error.status || 500).json({ message: error.message, errors: error.details || [] });
+    } finally {
+        updateInProgress = false;
     }
 });
 
@@ -183,8 +196,13 @@ app.get("/reloadAtIndex/:index/:runId", async (request, response) => {
     let WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
     let ANALYSIS_DATA = JSON.parse(await fsp.readFile("race-analysis.json", "utf8"));
 
-    const stravaResp = await fetch(`https://www.strava.com/api/v3/activities/${runId ? runId : STRAVA_DATA[index].id}?access_token=${config.generated_token}`);
-    const stravaJson = await stravaResp.json();
+    let stravaJson;
+    try {
+        stravaJson = await stravaGet(`activities/${runId ? runId : STRAVA_DATA[index].id}`);
+        if (!stravaJson.id) throw new Error("Invalid Strava activity response");
+    } catch (error) {
+        return response.status(error.status || 500).json({ message: error.message, errors: error.details || [] });
+    }
 
     let weatherReplace;
 
@@ -224,27 +242,12 @@ app.get("/reloadAtIndex/:index/:runId", async (request, response) => {
 });
 
 app.get("/fixCode/:code", async (request, response) => {
-    const code = request.params.code;
-    const stravaReq = await fetch(`https://www.strava.com/oauth/token?code=${code}&client_id=${config.client_id}&client_secret=${config.client_secret}&grant_type=authorization_code`, {
-        method: "POST",
-        body: {
-            code,
-            client_id: config.client_id,
-            client_secret: config.client_secret,
-            grant_type: "authorization_code",
-        },
-    });
-    const stravaJson = await stravaReq.json();
-    console.log(stravaJson);
-    config.generated_token = stravaJson.access_token;
-
-    await fsp.writeFile("config.json", JSON.stringify(config));
-    console.log("Code updated:" + stravaJson.access_token);
-
-    response.json({
-        success: true,
-        access_token: stravaJson.access_token,
-    });
+    try {
+        const tokens = await exchangeTokens({ grant_type: "authorization_code", code: request.params.code });
+        response.json({ success: true, access_token: tokens.access_token });
+    } catch (error) {
+        response.status(error.status || 500).json({ success: false, message: error.message });
+    }
 });
 
 app.get("/config", async (request, response) => {

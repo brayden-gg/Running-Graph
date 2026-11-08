@@ -23,7 +23,9 @@
                 json = await resp.json();
                 document.getElementById("updated").innerText = json.success;
                 document.getElementById("access-token").innerText = json.access_token;
-                window.location.replace("index.html" + window.location.search);
+                if (resp.ok && json.success) {
+                    window.location.replace("index.html");
+                }
             })();
         </script>
     </body>

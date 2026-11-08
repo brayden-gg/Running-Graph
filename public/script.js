@@ -108,12 +108,14 @@ let yLabel = `${units[yAxis.value].title} (${units[yAxis.value].symbol})`;
     let updatedReq = await fetch("/update");
     let updatedJson = await updatedReq.json();
 
-    if (updatedJson.errors) {
+    if (!updatedReq.ok || updatedJson.errors) {
         console.error(updatedJson.errors);
+        // return;
+        if (updatedReq.status === 401) {
+            window.location.replace(`https://www.strava.com/oauth/authorize?client_id=${config.client_id}&response_type=code&redirect_uri=http://localhost:3000/exchange_token.html${window.location.search}&approval_prompt=force&scope=activity:read_all`);
+        }
+        console.error(updatedJson.message || "Strava update failed; using saved activities.");
         return;
-        // if (updatedJson.errors.field != "rate limit") {
-        //     window.location.replace(`https://www.strava.com/oauth/authorize?client_id=${config.client_id}&response_type=code&redirect_uri=http://localhost:3000/exchange_token.html${window.location.search}&approval_prompt=force&scope=activity:read_all`);
-        // }
     }
 
     let addToAnalysis = [];
@@ -405,7 +407,7 @@ function makeChart(data) {
             let combinedDescription = (run.description || "") + "\n" + (run.private_note || "");
 
             widget.innerHTML = `
-                                <iframe height="${!weather.error ? 300 : 131}" width="390" frameborder='0' allowtransparency='true' scrolling='no'    style="float: left; margin: 0px; margin-right: 50px; border-radius: 10px" src='https://www.strava.com/activities/${run.id}/embed/${run.embed_token}'></iframe>
+                                <iframe title="Strava activity" height="${!weather.error ? 300 : 131}" width="390" frameborder='0' allowtransparency='true' scrolling='no'    style="float: left; margin: 0px; margin-right: 50px; border-radius: 10px" src='https://strava-embeds.com/activity/${run.id}'></iframe>
                                 ${
                                     !weather.error
                                         ? `
@@ -558,6 +560,7 @@ function toggleAnalysis() {
 }
 
 async function getEquivalentTimes(run) {
+    // convert to equivilant race times for other distances
     if (!run.elapsed_time || !run.distance) {
         return;
     }
@@ -581,6 +584,7 @@ async function getEquivalentTimes(run) {
 }
 
 async function getAdjustedHillsTime(run, hypclimb) {
+    // convert race times based on elevation
     let parser = new DOMParser();
 
     const res = await fetch(`/runCalc/mode=climbpace&climbing=${units.total_elevation_gain.generate(run)}&downhill=${units.total_elevation_gain.generate(run)}&distance=${units.distance.generate(run)}&time=0:${run.elapsed_time}&hypclimbing=${hypclimb}&hypdownhill=${hypclimb}`);
@@ -604,6 +608,7 @@ async function getAdjustedHillsTime(run, hypclimb) {
 }
 
 async function getAdjustedTempTime(run, weather) {
+    // convert to run at other temperature
     if (weather?.error) {
         return run.elapsed_time;
     }
@@ -617,60 +622,8 @@ async function getAdjustedTempTime(run, weather) {
     return Time.parse(html.getElementsByClassName("row2")[1].innerText);
 }
 
-async function recalculateHills(run) {
-    let hillyPara = document.getElementById("hilly-course");
-    let hillInput = document.getElementById("hills");
-
-    hillyPara.innerText = "Loading...";
-
-    if (hillInput.value == undefined || hillInput.value <= 0) {
-        hillyPara.innerText = "Enter a valid number";
-        return;
-    }
-
-    let adjustedHills = await getAdjustedHillsTime(run, hillInput.value);
-    hillyPara.innerText = units.elapsed_time.display(adjustedHills.toHilly, 1);
-
-    let hillyRun = await getEquivalentTimes({ distance: run.distance, elapsed_time: adjustedHills.toHilly });
-    setEquivalentTimes({ race_analysis: { hills_equivalent: hillyRun } }, "hills_equivalent");
-}
-
-function setEquivalentTimes(run, mode) {
-    let eq = run.race_analysis[mode];
-    let eqDiv = document.getElementById("equivalent-times");
-
-    let title = document.getElementById("eqTimesTitle");
-
-    switch (mode) {
-        case "equivalent_times":
-            title.innerText = "Equivalent Race Times";
-            break;
-        case "flat_equivalent":
-            title.innerText = "Equivalent Race Times (Flat)";
-            break;
-        case "hills_equivalent":
-            title.innerText = "Equivalent Race Times (Hills)";
-            break;
-    }
-
-    let eqText = "";
-    for (let t in eq) {
-        if (equivDistances.includes(t)) {
-            eqText += `<p class="run split" style="width: 90px; float: left">${t}</p><p class="run split" style="width: 90px; float: left">${units.elapsed_time.display(eq[t], 1)}</p>`;
-        }
-    }
-
-    eqDiv.innerHTML = eqText;
-}
-
-async function recalculate(until) {
-    await fetch("/delete/" + until);
-    console.log("deleted");
-    await fetch("/update");
-    console.log("updated");
-}
-
 function predictDistance(run) {
+    // use run distance + title to predict race distance
     let nameMatches = commonEvents.map(event => event.names.filter(name => new RegExp(name, "i").exec(run.name)));
     let distanceError = commonEvents.map(event => Math.abs(event.distance - run.distance) / run.distance);
 
@@ -702,6 +655,7 @@ function predictDistance(run) {
 }
 
 function predictDistance_workout(run, splitDistance) {
+    // use run distance + title + description to predict workout distances
     let nameMatches = commonEvents.map(event => event.names.filter(name => new RegExp(name, "i").exec(run.name)));
     let distanceError = splitDistance ? commonEvents.map(event => Math.abs(event.distance - splitDistance) / splitDistance) : null;
 
@@ -738,6 +692,7 @@ function predictDistance_workout(run, splitDistance) {
 }
 
 function predictTime(run) {
+    // use run title + description to get race time
     let original = run.elapsed_time;
     let combinedDescription = (run.description || "") + (run.private_note || "");
     let captured = combinedDescription.match(/(?:\d+\:){0,3}\d+(?:\.\d+)?/g) || [];
@@ -751,6 +706,60 @@ function predictTime(run) {
         return best;
     }
     return original;
+}
+
+function setEquivalentTimes(run, mode) {
+    // get equivilant race times based on dist., hills or  temp
+    let eq = run.race_analysis[mode];
+    let eqDiv = document.getElementById("equivalent-times");
+
+    let title = document.getElementById("eqTimesTitle");
+
+    switch (mode) {
+        case "equivalent_times":
+            title.innerText = "Equivalent Race Times";
+            break;
+        case "flat_equivalent":
+            title.innerText = "Equivalent Race Times (Flat)";
+            break;
+        case "hills_equivalent":
+            title.innerText = "Equivalent Race Times (Hills)";
+            break;
+    }
+
+    let eqText = "";
+    for (let t in eq) {
+        if (equivDistances.includes(t)) {
+            eqText += `<p class="run split" style="width: 90px; float: left">${t}</p><p class="run split" style="width: 90px; float: left">${units.elapsed_time.display(eq[t], 1)}</p>`;
+        }
+    }
+
+    eqDiv.innerHTML = eqText;
+}
+
+async function recalculateHills(run) {
+    let hillyPara = document.getElementById("hilly-course");
+    let hillInput = document.getElementById("hills");
+
+    hillyPara.innerText = "Loading...";
+
+    if (hillInput.value == undefined || hillInput.value <= 0) {
+        hillyPara.innerText = "Enter a valid number";
+        return;
+    }
+
+    let adjustedHills = await getAdjustedHillsTime(run, hillInput.value);
+    hillyPara.innerText = units.elapsed_time.display(adjustedHills.toHilly, 1);
+
+    let hillyRun = await getEquivalentTimes({ distance: run.distance, elapsed_time: adjustedHills.toHilly });
+    setEquivalentTimes({ race_analysis: { hills_equivalent: hillyRun } }, "hills_equivalent");
+}
+
+async function recalculate(until) {
+    await fetch("/delete/" + until);
+    console.log("deleted");
+    await fetch("/update");
+    console.log("updated");
 }
 
 async function reloadAtIndex(index, id) {

@@ -65,6 +65,7 @@ let units = {
             let total = 0;
             let len = 0;
             if (run.laps && run.workout_type == 3) {
+                // if run is a workout, ignore the resting laps
                 for (let s of run.laps) {
                     let pace = calcPace(s.distance, s.moving_time);
                     if (pace < SLOW) {
@@ -90,6 +91,7 @@ let units = {
             let seconds = 0;
             let conversion = 3600 / 1609.344;
             if (run.laps && run.workout_type == 3) {
+                // if run is a workout, ignore the resting laps
                 for (let s of run.laps) {
                     let pace = calcPace(s.distance, s.moving_time);
                     if (pace < SLOW) {
