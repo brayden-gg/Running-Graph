@@ -246,7 +246,7 @@ let units = {
         title: "Race Time (Flat)",
         symbol: "Seconds",
         display: Time.stringify,
-        generate: run => run?.race_analysis.toFlat,
+        generate: run => run?.race_analysis?.toFlat,
         supportedActivityTypes: ["Run"],
     },
 
@@ -262,7 +262,7 @@ let units = {
         title: "Race Time (Flat/60℉)",
         symbol: "Seconds",
         display: Time.stringify,
-        generate: run => run?.race_analysis.toFlat_and_to60,
+        generate: run => run?.race_analysis?.toFlat_and_to60,
         supportedActivityTypes: ["Run"],
     },
 

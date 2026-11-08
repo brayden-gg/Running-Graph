@@ -89,95 +89,50 @@ form.appendChild(enableTrendLine.createElement());
 let xLabel = `${units[xAxis.value].title} (${units[xAxis.value].symbol})`;
 let yLabel = `${units[yAxis.value].title} (${units[yAxis.value].symbol})`;
 
-(async () => {
-    let configReq = await fetch("/config");
-    let config = await configReq.json();
-    let response = await fetch("/getData");
-    let json = await response.json();
+function showDataStatus(extra = "") {
+    const info = data?.analysisInfo || {};
+    const parts = [info.warning];
+    if (info.unverified) parts.push(`${info.unverified} recovered race analyses; calculations are unverified.`);
+    if (info.stale) parts.push(`${info.stale} analyses withheld because their activity data changed.`);
+    const missing = data?.strava.filter(run => run.type === "Run" && run.workout_type === 1 && !run.race_analysis).length;
+    if (missing) parts.push(`${missing} races have no linked analysis.`);
+    if (extra) parts.push(extra);
+    document.getElementById("data-status").textContent = parts.filter(Boolean).join(" ");
+}
 
-    data = {
-        weather: json.weather,
-        equiv: json.equiv,
-        strava: json.strava.map((e, i) => ({ ...e, race_analysis: json.equiv[i], index: i })),
-    };
-
-    console.log(data);
-
+async function loadSavedData() {
+    const response = await fetch("/getData");
+    if (!response.ok) throw new Error("Could not load saved activity data");
+    data = prepareActivityData(await response.json());
     makeChart(data);
+    showDataStatus();
+}
 
-    let updatedReq = await fetch("/update");
-    let updatedJson = await updatedReq.json();
-
-    if (!updatedReq.ok || updatedJson.errors) {
-        console.error(updatedJson.errors);
-        // return;
-        if (updatedReq.status === 401) {
-            window.location.replace(`https://www.strava.com/oauth/authorize?client_id=${config.client_id}&response_type=code&redirect_uri=http://localhost:3000/exchange_token.html${window.location.search}&approval_prompt=force&scope=activity:read_all`);
+(async () => {
+    try {
+        const config = await (await fetch("/config")).json();
+        await loadSavedData();
+        const updatedReq = await fetch("/update");
+        const updatedJson = await updatedReq.json();
+        if (!updatedReq.ok || updatedJson.errors) {
+            if (updatedReq.status === 401) {
+                window.location.replace(`https://www.strava.com/oauth/authorize?client_id=${config.client_id}&response_type=code&redirect_uri=http://localhost:3000/exchange_token.html${window.location.search}&approval_prompt=force&scope=activity:read_all`);
+            }
+            showDataStatus(updatedJson.message || "Strava update failed; showing saved activities.");
+            return;
         }
-        console.error(updatedJson.message || "Strava update failed; using saved activities.");
-        return;
-    }
-
-    let addToAnalysis = [];
-
-    console.log("updating race analysis");
-
-    for (let i = 0; i < updatedJson.strava.length - data.equiv.length; i++) {
-        //get race analysis for each new activity
-        let analysis = {};
-        if (updatedJson.strava[i].workout_type == 1) {
-            let run = {
-                ...updatedJson.strava[i],
-                elapsed_time: predictTime(updatedJson.strava[i]),
-                distance: predictDistance(updatedJson.strava[i]),
-            };
-
-            console.log(run);
-
-            analysis.toFlat = (await getAdjustedHillsTime(run)).toFlat;
-            analysis.equivalent_times = await getEquivalentTimes(run);
-            analysis.to60 = await getAdjustedTempTime(run, updatedJson.weather[i]);
-
-            analysis.toFlat_and_to60 = await getAdjustedTempTime({ ...run, elapsed_time: analysis.toFlat }, updatedJson.weather[i]);
-            analysis.flat_equivalent = await getEquivalentTimes({ ...run, elapsed_time: analysis.toFlat });
-            analysis.temp_equivalent = await getEquivalentTimes({ ...run, elapsed_time: analysis.to60 });
-            analysis.flat_temp_equivalent = await getEquivalentTimes({ ...run, elapsed_time: analysis.toFlat_and_to60 });
-
-            analysis.original = {
-                distance: run.distance,
-                elapsed_time: run.elapsed_time,
-                name: run.name,
-            };
-        } else {
-            analysis = {
-                error: "Not a race",
-            };
-        }
-
-        addToAnalysis.push(analysis);
-    }
-    console.log(addToAnalysis);
-
-    let body = JSON.stringify({
-        data: addToAnalysis,
-        size: updatedJson.strava.length,
-    });
-
-    if (addToAnalysis.length > 0) {
-        //add them to the json file
-        await fetch("/updateRaceAnalysis", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body,
-        });
+        // Refresh ID associations after sync; never infer missing analysis from array lengths.
+        await loadSavedData();
+    } catch (error) {
+        console.error(error);
+        showDataStatus(error.message);
     }
 })();
 
 function makeChart(data) {
+    if (graph) graph.destroy();
+    points = [];
     let stravaData = data.strava.filter(e => e?.name?.match(new RegExp(filterTextInc.value, "i")) && !e?.name?.match(new RegExp(filterTextExc.value, "i")));
-    let weatherData = data.weather.filter((e, i) => stravaData.map(e => e.index).includes(i));
 
     console.log(xAxis.value, yAxis.value);
 
@@ -185,7 +140,7 @@ function makeChart(data) {
 
     for (let i = 0; i < stravaData.length; i++) {
         const run = stravaData[i];
-        const weather = weatherData[i];
+        const weather = data.weather[run.index] || { error: "Weather unavailable" };
 
         let xs = units[xAxis.value].generate(run, weather);
         let ys = units[yAxis.value].generate(run, weather);
@@ -428,6 +383,7 @@ function makeChart(data) {
                                 `
                                         : ""
                                 }
+                                ${run.workout_type == 1 ? `<p class="run split" style="clear: both; text-align: center">${run.race_analysis ? "Recovered race analysis; calculations unverified." : "No linked race analysis available."}</p>` : ""}
                                 <div id="not-analysis">
                                 ${
                                     combinedDescription
@@ -449,7 +405,7 @@ function makeChart(data) {
                                 }
                         </div>
                                 ${
-                                    run.workout_type == 1
+                                    run.workout_type == 1 && run.race_analysis
                                         ? `
                                         <div id="race-analysis" style="float: left; width: 400px; text-align: center; margin-top: 10px; display: none;">
                                             <div style="float: left; width: 400px; text-align: center; margin-top: 0px;">
@@ -485,7 +441,7 @@ function makeChart(data) {
                                 }
                                 `;
 
-            if (run.workout_type == 1) {
+            if (run.workout_type == 1 && run.race_analysis) {
                 let predictedRun = {
                     ...run,
                     elapsed_time: predictTime(run),
@@ -710,7 +666,7 @@ function predictTime(run) {
 
 function setEquivalentTimes(run, mode) {
     // get equivilant race times based on dist., hills or  temp
-    let eq = run.race_analysis[mode];
+    let eq = run.race_analysis?.[mode];
     let eqDiv = document.getElementById("equivalent-times");
 
     let title = document.getElementById("eqTimesTitle");
@@ -727,7 +683,7 @@ function setEquivalentTimes(run, mode) {
             break;
     }
 
-    let eqText = "";
+    let eqText = eq ? "" : "No linked results available.";
     for (let t in eq) {
         if (equivDistances.includes(t)) {
             eqText += `<p class="run split" style="width: 90px; float: left">${t}</p><p class="run split" style="width: 90px; float: left">${units.elapsed_time.display(eq[t], 1)}</p>`;

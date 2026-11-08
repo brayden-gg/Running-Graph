@@ -184,6 +184,35 @@ def export_activities(database, output, import_id=None):
     return {"exported_activities": len(activities), "output": str(Path(output).resolve())}
 
 
+def frontend_analysis(database, activities_file):
+    """Read-only ID lookup; exclude analysis recovered from a different activity version."""
+    activities = json.loads(Path(activities_file).read_bytes())
+    current = {activity["id"]: activity for activity in activities if isinstance(activity, dict) and activity.get("id")}
+    result = {}
+    stale = 0
+    with read_only(database) as connection:
+        require_schema(connection)
+        rows = connection.execute("""SELECT * FROM race_analysis r
+            WHERE r.id=(SELECT MAX(other.id) FROM race_analysis other WHERE other.activity_id=r.activity_id)
+        """)
+        for row in rows:
+            activity = current.get(row["activity_id"])
+            if not activity or activity.get("type") != "Run" or activity.get("workout_type") != 1:
+                continue
+            provenance = json.loads(row["provenance_json"])
+            if provenance.get("activity_payload_sha256") != sha256(canonical_json(activity).encode("utf8")):
+                stale += 1
+                continue
+            if row["status"] == "failed":
+                continue
+            result[str(row["activity_id"])] = {"activity_id": row["activity_id"], "status": row["status"],
+                                                "payload": json.loads(row["payload_json"])}
+    return {"analysisByActivityId": result, "analysisInfo": {
+        "available": len(result), "unverified": sum(r["status"] == "unverified" for r in result.values()),
+        "stale": stale,
+    }}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, default=ROOT / "data" / "running.sqlite3")
@@ -194,6 +223,13 @@ def main():
     commands.add_parser("inspect", help="Read-only integrity, count and archive hash checks")
     historian = commands.add_parser("history", help="Read-only activity versions and import provenance")
     historian.add_argument("activity_id", type=int)
+    analysis_migrator = commands.add_parser("migrate-analysis", help="Recover unique race-analysis matches from an archived import")
+    analysis_migrator.add_argument("--import-id", type=int, help="Default: latest completed activity import")
+    analysis_migrator.add_argument("--dry-run", action="store_true", help="Report counts without writing anything")
+    analysis_reader = commands.add_parser("analysis-history", help="Read-only recovered analysis and matching evidence")
+    analysis_reader.add_argument("activity_id", type=int)
+    frontend_reader = commands.add_parser("frontend-analysis", help="Read-only ID lookup for the Express app")
+    frontend_reader.add_argument("--activities-file", type=Path, default=ROOT / "strava-data.json")
     exporter = commands.add_parser("export", help="Export activities to a NEW file; refuses overwrite")
     exporter.add_argument("--output", type=Path, required=True)
     exporter.add_argument("--import-id", type=int, help="Restore an import's original order; default is latest known version per ID")
@@ -205,6 +241,14 @@ def main():
             result = inspect_database(args.database)
         elif args.command == "history":
             result = history(args.database, args.activity_id)
+        elif args.command == "migrate-analysis":
+            from migrate_analysis import migrate_analysis
+            result = migrate_analysis(args.database, args.import_id, args.dry_run)
+        elif args.command == "analysis-history":
+            from migrate_analysis import analysis_history
+            result = analysis_history(args.database, args.activity_id)
+        elif args.command == "frontend-analysis":
+            result = frontend_analysis(args.database, args.activities_file)
         else:
             result = export_activities(args.database, args.output, args.import_id)
         print(json.dumps(result, indent=2))

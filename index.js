@@ -2,6 +2,7 @@ const express = require("express");
 const fs = require("fs");
 const fsp = fs.promises;
 const fetch = require("node-fetch");
+const { readAnalysis } = require("./server/analysisStore");
 const app = express();
 require("dotenv").config();
 let config = JSON.parse(fs.readFileSync("config.json", "utf8"));
@@ -132,14 +133,24 @@ app.get("/update", async (request, response) => {
 });
 
 app.get("/getData", async (request, response) => {
-    let STRAVA_DATA = JSON.parse(await fsp.readFile("strava-data.json", "utf8"));
-    let WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
-    let ANALYSIS_DATA = JSON.parse(await fsp.readFile("race-analysis.json", "utf8"));
-    response.json({
-        strava: STRAVA_DATA,
-        weather: WEATHER_DATA,
-        equiv: ANALYSIS_DATA,
-    });
+    try {
+        const STRAVA_DATA = JSON.parse(await fsp.readFile("strava-data.json", "utf8"));
+        const WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
+        let analysis;
+        try {
+            analysis = await readAnalysis();
+        } catch (error) {
+            console.error("Could not read ID-linked race analysis:", error.message);
+            analysis = { analysisByActivityId: {}, analysisInfo: { warning: "Race analysis is unavailable. Check the SQLite database and Python installation." } };
+        }
+        response.json({
+            strava: STRAVA_DATA,
+            weather: WEATHER_DATA,
+            ...analysis,
+        });
+    } catch (error) {
+        response.status(500).json({ message: "Could not load saved activity data" });
+    }
 });
 
 app.get("/runCalc/:query", async (request, response) => {
@@ -149,18 +160,7 @@ app.get("/runCalc/:query", async (request, response) => {
 });
 
 app.post("/updateRaceAnalysis", async (request, response) => {
-    let ANALYSIS_DATA = JSON.parse(await fsp.readFile("race-analysis.json", "utf8"));
-
-    let newData = request.body.data;
-    if (newData.length > request.body.size) {
-        console.log("Hit max update size");
-        return;
-    }
-    ANALYSIS_DATA.unshift(...newData);
-    await fsp.writeFile("race-analysis.json", JSON.stringify(ANALYSIS_DATA));
-
-    console.log("Race Analysis Updated Successfully");
-    response.end();
+    response.status(409).json({ message: "Legacy positional analysis writes are disabled. ID-based generation is pending." });
 });
 
 app.get("/delete/:until", async (request, response) => {
