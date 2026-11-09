@@ -2,8 +2,9 @@
 
 Restart `node index.js` and refresh after this change. Each Sync/Resume batch
 attempts to import saved activity JSON into SQLite after Strava processing, even
-if Strava stopped with a rate-limit error or partial progress. Only activity
-import is automatic in this step; weather and analysis remain separate.
+if Strava stopped with a rate-limit error or partial progress. Successful import
+now hands off to bounded automatic weather processing; analysis automation is
+still pending. See [weather-automation.md](weather-automation.md).
 
 ## Separate sync and import stages
 
@@ -70,9 +71,9 @@ transaction rolls back on failure; any already-created source snapshots remain.
 If a process is interrupted after commit but before returning its result, the
 next retry detects the committed source hash and becomes a no-op.
 
-No new weather-provider or analysis-calculator calls occur during activity import.
-Newly imported activities will show missing weather/analysis until those stages
-are run. Their automation is the next separately reviewed change.
+The importer itself makes no provider requests. After it returns successfully,
+the server may start the independent weather worker. Missing weather remains
+explicit until processed; missing or stale race analysis awaits the next stage.
 
 ## Verified local backlog
 

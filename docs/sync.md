@@ -80,4 +80,5 @@ this change, and existing source files and SQLite records were not modified.
 Sync still writes activities to JSON and now automatically attempts local SQLite
 import after each batch. Import failures have an independent retry button and do
 not restart discovery or detail downloads. See [activity-import.md](activity-import.md).
-Weather retrieval and local race-analysis generation remain explicit steps.
+Successful imports now start bounded weather processing; see
+[weather-automation.md](weather-automation.md). Analysis automation is pending.

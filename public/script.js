@@ -103,21 +103,33 @@ async function loadSavedData() {
 const syncButton = document.getElementById("sync-button");
 const connectButton = document.getElementById("connect-button");
 const importButton = document.getElementById("import-button");
+const weatherButton = document.getElementById("weather-button");
 let savedDataLoaded = false;
 const sync = createSyncController({
     fetch: (...args) => fetch(...args), loadData: loadSavedData,
     onState(state) {
-        syncButton.disabled = !savedDataLoaded || state.busy || state.importBusy;
+        const weatherRunning = state.weatherStarting || state.weatherStatus?.phase === "running";
+        syncButton.disabled = !savedDataLoaded || state.busy || state.importBusy || weatherRunning;
         syncButton.textContent = state.busy ? "Syncing…" : state.pendingSync ? "Resume Sync" : "Sync Strava";
         connectButton.hidden = !state.connectionRequired;
         const activityImport = state.activityImport;
         importButton.hidden = !activityImport || !["failed", "pending"].includes(activityImport.phase);
-        importButton.disabled = state.busy || state.importBusy;
+        importButton.disabled = state.busy || state.importBusy || weatherRunning;
         document.getElementById("import-status").textContent = !activityImport ? "" : activityImport.phase === "current"
-            ? ` Activity import: up to date (${activityImport.imported_activities} activities).`
+            ? ` Saved activity file imported (${activityImport.imported_activities} activities).`
             : activityImport.phase === "running" ? " Activity import: running…"
             : activityImport.phase === "pending" ? " Activity import is pending; downloads are saved."
             : " Activity import failed; downloads are saved. Retry the import.";
+        const weather = state.weatherStatus;
+        weatherButton.hidden = !weather || !["pending", "failed"].includes(weather.phase);
+        weatherButton.disabled = state.busy || state.importBusy || weatherRunning || activityImport?.phase !== "current";
+        weatherButton.textContent = weather?.phase === "failed" ? "Retry Weather" : "Resume Weather";
+        document.getElementById("weather-job-status").textContent = !weather ? "" : weather.phase === "running"
+            ? ` Weather: processing${weather.progress ? " (" + weather.progress.processed + " this batch)" : ""}…`
+            : weather.phase === "current" ? ` Weather for saved activities: ${weather.cached?.available || 0} available, ${weather.cached?.unavailable || 0} unavailable; none pending.`
+            : weather.phase === "pending" ? ` Weather: ${weather.pending} activities pending.`
+            : weather.phase === "waiting_import" ? " Weather: waiting for activity import."
+            : " Weather processing stopped; completed results are saved. Retry when ready.";
         document.getElementById("sync-status").textContent = state.message;
         document.getElementById("last-sync").textContent = state.lastSuccessfulSync
             ? ` Last successful sync: ${new Date(state.lastSuccessfulSync).toLocaleString()}` : " No successful sync recorded yet.";
@@ -125,6 +137,7 @@ const sync = createSyncController({
 });
 syncButton.addEventListener("click", () => sync.run());
 importButton.addEventListener("click", () => sync.runImport());
+weatherButton.addEventListener("click", () => sync.runWeather());
 connectButton.addEventListener("click", async () => {
     try {
         const response = await fetch("/config");

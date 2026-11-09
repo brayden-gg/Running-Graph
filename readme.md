@@ -17,6 +17,9 @@ Saved activities are automatically imported into SQLite after each sync batch.
 If that local step fails, **Retry Activity Import** resumes it without calling
 Strava. See [activity import details](./docs/activity-import.md).
 
+Successful imports start a bounded weather batch. **Resume Weather** continues
+pending work independently; see [weather automation](./docs/weather-automation.md).
+
 ### Feature Ideas:
 
 -   [x] Improve file structure

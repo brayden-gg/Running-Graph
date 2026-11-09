@@ -100,6 +100,7 @@ function serverHarness(readAnalysis, options = {}) {
     express.static = express.json = () => () => {};
     let writes = 0;
     let imports = 0;
+    let weatherStarts = 0;
     let checkpoint = null;
     let savedActivities = [race];
     const receipts = new Map();
@@ -126,12 +127,16 @@ function serverHarness(readAnalysis, options = {}) {
             status: async () => ({ phase: "current", imported_activities: 1 }),
             run: async () => { imports++; return options.importActivities ? options.importActivities() : { phase: "current", imported_activities: 1, added_activities: 0 }; },
         },
+        "./server/weatherProcessor": {
+            isRunning: () => false, status: async () => ({ phase: "current", cached: { available: 1 } }),
+            start: async settings => { weatherStarts++; return options.weatherStart ? options.weatherStart(settings) : { phase: "current", cached: { available: 1 } }; },
+        },
     };
     vm.runInNewContext(fs.readFileSync(require.resolve("../index.js"), "utf8"), {
         require: name => dependencies[name], process: { env: {} }, console: { log() {}, error() {} },
     });
     const response = { code: 200, set() { return this; }, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
-    return { routes, response, writes: () => writes, imports: () => imports };
+    return { routes, response, writes: () => writes, imports: () => imports, weatherStarts: () => weatherStarts };
 }
 
 test("getData supplies ID-linked data without positional analysis or weather arrays", async () => {
@@ -243,6 +248,7 @@ test("completed Strava sync and failed import are reported separately", async ()
     assert.equal(h.response.body.lastSuccessfulSync, "2026-11-09T12:00:00Z");
     assert.equal(h.response.body.activityImport.phase, "failed");
     assert.equal(h.response.body.pending, false);
+    assert.equal(h.weatherStarts(), 0);
 });
 
 test("independent import retry never calls Strava or rewrites the activity JSON", async () => {
@@ -252,4 +258,26 @@ test("independent import retry never calls Strava or rewrites the activity JSON"
     assert.equal(h.imports(), 1);
     assert.equal(h.writes(), 0);
     assert.equal(h.response.body.activityImport.phase, "current");
+    assert.equal(h.weatherStarts(), 1);
+});
+
+test("successful import starts automatic weather independently of Strava outcome", async () => {
+    const h = serverHarness(async () => ({}), {
+        fetch: async () => ({ ok: false, status: 429, json: async () => ({ message: "Rate Limit Exceeded" }) }),
+        weatherStart: async settings => { assert.equal(settings.automatic, true); return { phase: "running" }; },
+    });
+    await h.routes["/update"]({}, h.response);
+    assert.equal(h.response.code, 429);
+    assert.equal(h.response.body.weatherStatus.phase, "running");
+    assert.equal(h.imports(), 1);
+    assert.equal(h.weatherStarts(), 1);
+});
+
+test("weather-only continuation makes no Strava request or activity import", async () => {
+    const h = serverHarness(async () => ({}), { weatherStart: async () => ({ phase: "running" }) });
+    await h.routes["/process-weather"]({}, h.response);
+    assert.equal(h.response.code, 202);
+    assert.equal(h.weatherStarts(), 1);
+    assert.equal(h.imports(), 0);
+    assert.equal(h.writes(), 0);
 });

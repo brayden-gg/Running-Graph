@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import time
 from uuid import uuid4
+import fcntl
 
 from storage import read_only, require_schema
 from weather import cached_result, download, fetch_weather, request_for, request_signature
@@ -32,7 +33,7 @@ def backfill_plan(database):
             "pending_unavailable": sum(not p["requires_request"] for p in pending), "activities": pending}
 
 
-def backfill(database, limit=100, delay=1.0, dry_run=False, downloader=download,
+def _backfill(database, limit=100, delay=1.0, dry_run=False, downloader=download,
              progress=None, sleeper=time.sleep, monotonic=time.monotonic):
     if type(limit) is not int or not 1 <= limit <= 4000:
         raise ValueError("Batch limit must be between 1 and 4000 activities")
@@ -94,3 +95,46 @@ def backfill(database, limit=100, delay=1.0, dry_run=False, downloader=download,
     with (archive / "result.json").open("x") as file:
         json.dump(result, file, indent=2)
     return result
+
+
+def is_running(database):
+    lockfile = Path(database).resolve().parent / "weather-backfill.lock"
+    if not lockfile.exists():
+        return False
+    with lockfile.open("rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def status(database):
+    plan = backfill_plan(database)
+    result = {key: value for key, value in plan.items() if key != "activities"}
+    result["phase"] = "current" if not plan["pending"] else "pending"
+    archives = Path(database).resolve().parent / "weather-backfills"
+    if archives.exists():
+        latest = next(iter(sorted((p for p in archives.iterdir() if p.is_dir()), reverse=True)), None)
+        if latest and (latest / "result.json").is_file():
+            previous = json.loads((latest / "result.json").read_bytes())
+            if plan["pending"] and previous.get("stopped_on_error"):
+                result.update(phase="failed", message="Weather processing stopped after an error. Saved results are retained; retry when ready.")
+    if is_running(database):
+        result["phase"] = "running"
+    return result
+
+
+def backfill(database, limit=100, delay=1.0, dry_run=False, downloader=download,
+             progress=None, sleeper=time.sleep, monotonic=time.monotonic):
+    # Keep dry runs and already-current checks read-only. Recheck pending work
+    # inside the lock before starting a real batch.
+    if dry_run or not backfill_plan(database)["pending"]:
+        return _backfill(database, limit, delay, dry_run, downloader, progress, sleeper, monotonic)
+    lockfile = Path(database).resolve().parent / "weather-backfill.lock"
+    with lockfile.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("Weather processing is already running") from error
+        return _backfill(database, limit, delay, dry_run, downloader, progress, sleeper, monotonic)

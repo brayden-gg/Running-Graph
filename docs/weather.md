@@ -149,7 +149,8 @@ Restart `node index.js` and refresh the page to load this change. `/getData` rea
 cached weather and analysis using the read-only `frontend-data` command. Browsing
 makes no weather-provider requests. Activity synchronization still uses the JSON
 activity file, and a new activity needs an import and weather retrieval before
-it has cached weather. Automated import/sync integration remains pending.
+it has cached weather. Import and bounded weather processing are now connected;
+see [weather-automation.md](weather-automation.md).
 
 Weather follows activity IDs through filtering and reordering. The reader checks
 the recorded request signature against the current activity's start date and
@@ -166,3 +167,11 @@ unverified labels and are not recomputed by this change.
 The original weather JSON, all SQLite records, and all archives remain intact.
 Old positional repair routes are disabled to prevent their array slicing from
 altering archived source data. There are no remaining runtime Dark Sky calls.
+
+
+## Automatic processing after import
+
+The server now starts bounded weather processing after successful activity
+imports. See [weather-automation.md](weather-automation.md) for the independent
+Resume/Retry Weather controls, worker locking, current coverage and provider
+request behavior. Analysis automation remains a separate next step.

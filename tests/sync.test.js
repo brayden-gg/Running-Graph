@@ -10,10 +10,10 @@ function controller(fetch, loadData = async () => {}) {
     const states = [];
     const timers = new Set();
     const sync = createSyncController({ fetch, loadData, onState: state => states.push(state),
-        setTimer: callback => { timers.add(callback); return callback; }, clearTimer: id => timers.delete(id) });
+        setTimer: callback => { const tick = () => callback(); timers.add(tick); return tick; }, clearTimer: id => timers.delete(id) });
     return { sync, states, timers };
 }
-const response = (status, body) => ({ ok: status === 200, status, json: async () => body });
+const response = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
 test("reading sync status never triggers an update", async () => {
     const calls = [];
@@ -173,4 +173,48 @@ test("a disconnected import retry remains retryable without triggering sync", as
     assert.equal(c.states.at(-1).importBusy, false);
     assert.equal(c.states.at(-1).activityImport.phase, "failed");
     assert.equal(c.states.at(-1).connectionRequired, false);
+});
+
+test("weather background polling refreshes charts on completion and stops its timer", async () => {
+    let reloads = 0, finished = false;
+    const calls = [];
+    const c = controller(async url => {
+        calls.push(url);
+        if (url === "/process-weather") return response(202, { weatherStatus: { phase: "running" } });
+        assert.equal(url, "/sync-status");
+        return response(200, { weatherStatus: { phase: finished ? "pending" : "running", pending: 10 } });
+    }, async () => reloads++);
+    await c.sync.runWeather();
+    assert.equal(c.timers.size, 1);
+    finished = true;
+    await [...c.timers][0]();
+    assert.equal(c.timers.size, 0);
+    assert.equal(reloads, 1);
+    assert.equal(c.states.at(-1).weatherStatus.phase, "pending");
+    assert.deepEqual(calls, ["/process-weather", "/sync-status"]);
+});
+
+test("weather errors stay separate and weather retry never starts Strava", async () => {
+    const c = controller(async url => {
+        assert.equal(url, "/process-weather");
+        return response(503, { weatherStatus: { phase: "failed", message: "Provider unavailable" } });
+    });
+    await c.sync.runWeather();
+    assert.equal(c.states.at(-1).weatherStatus.phase, "failed");
+    assert.equal(c.states.at(-1).connectionRequired, false);
+    assert.equal(c.states.at(-1).weatherStarting, false);
+    assert.equal(c.timers.size, 0);
+});
+
+test("automatic weather polling continues after the Sync request finishes", async () => {
+    let reloads = 0;
+    const c = controller(async url => url === "/update"
+        ? response(200, { pending: false, addedActivities: 1, weatherStatus: { phase: "running" } })
+        : response(200, { weatherStatus: { phase: "current", pending: 0 } }), async () => reloads++);
+    await c.sync.run();
+    assert.equal(c.states.at(-1).busy, false);
+    assert.equal(c.timers.size, 1);
+    await [...c.timers][0]();
+    assert.equal(c.timers.size, 0);
+    assert.equal(reloads, 2);
 });

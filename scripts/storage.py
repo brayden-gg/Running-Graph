@@ -316,6 +316,8 @@ def main():
     backfiller.add_argument("--limit", type=int, default=100, help="Maximum activities to process (default 100, max 4000)")
     backfiller.add_argument("--delay", type=float, default=1.0, help="Minimum seconds between request starts (at least 1)")
     backfiller.add_argument("--dry-run", action="store_true", help="Report coverage and pending work without changing anything")
+    backfiller.add_argument("--progress-every", type=int, default=25, choices=range(1, 1001), metavar="1..1000")
+    commands.add_parser("weather-status", help="Read-only weather coverage and active-worker status")
     source_installer = commands.add_parser("analysis-source", help="Cache the reviewed, hash-pinned calculator JavaScript")
     source_installer.add_argument("--file", type=Path, help="Use an already downloaded public source instead of a network request")
     generator = commands.add_parser("analysis-backfill", help="Resume local race analysis; no activity data leaves this computer")
@@ -358,9 +360,12 @@ def main():
         elif args.command == "weather-backfill":
             from weather_backfill import backfill
             def progress(event):
-                if event["processed"] == 1 or event["processed"] % 25 == 0 or event["status"] == "failed":
+                if event["processed"] == 1 or event["processed"] % args.progress_every == 0 or event["status"] == "failed":
                     print(json.dumps(event), file=sys.stderr, flush=True)
             result = backfill(args.database, args.limit, args.delay, args.dry_run, progress=progress)
+        elif args.command == "weather-status":
+            from weather_backfill import status
+            result = status(args.database)
         elif args.command == "analysis-source":
             from generate_analysis import prepare_source
             result = prepare_source(args.database, args.file)

@@ -1,0 +1,71 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { createWeatherProcessor } = require("../server/weatherProcessor");
+const { createActivityImporter } = require("../server/activityImport");
+
+test("status checks and cached coverage do not start weather requests", async () => {
+    const calls = [];
+    const processor = createWeatherProcessor("/tmp/fixture", async (program, args) => {
+        calls.push(args);
+        assert(args.includes("weather-status"));
+        return { stdout: '{"phase":"current","pending":0}' };
+    });
+    assert.equal((await processor.status()).phase, "current");
+    assert.equal((await processor.start({ automatic: true })).phase, "current");
+    assert.equal(calls.length, 2);
+});
+
+test("concurrent starts launch one bounded worker", async () => {
+    let readStatus, finish, jobs = 0;
+    const processor = createWeatherProcessor("/tmp/fixture", (program, args) => {
+        if (args.includes("weather-status")) return new Promise(resolve => { readStatus = resolve; });
+        jobs++;
+        assert.equal(args[args.indexOf("--limit") + 1], "25");
+        assert.equal(args[args.indexOf("--delay") + 1], "1");
+        return new Promise(resolve => { finish = resolve; });
+    });
+    const starting = processor.start();
+    assert.equal((await processor.start()).phase, "running");
+    readStatus({ stdout: '{"phase":"pending","pending":50}' });
+    assert.equal((await starting).phase, "running");
+    assert.equal(jobs, 1);
+    assert(processor.isRunning());
+    finish({ stdout: '{"remaining":25}' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(processor.isRunning(), false);
+});
+
+test("provider failure requires explicit retry rather than another automatic batch", async () => {
+    let jobs = 0;
+    const processor = createWeatherProcessor("/tmp/fixture", async (program, args) => {
+        if (args.includes("weather-status")) return { stdout: '{"phase":"pending","pending":1}' };
+        jobs++;
+        throw new Error("HTTP 429");
+    });
+    await processor.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await processor.status()).phase, "failed");
+    await processor.start({ automatic: true });
+    assert.equal(jobs, 1);
+    await processor.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(jobs, 2);
+});
+
+test("real worker handles a missing-location activity without any provider request", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "graph-weather-worker-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.writeFile(path.join(root, "strava-data.json"), '[{"id":11,"start_latlng":[]}]');
+    await createActivityImporter(root).run();
+    const processor = createWeatherProcessor(root);
+    assert.equal((await processor.start()).phase, "running");
+    for (let i = 0; i < 100 && processor.isRunning(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    const current = await processor.status();
+    assert.equal(current.phase, "current");
+    assert.equal(current.cached.unavailable, 1);
+    const requests = await fs.readdir(path.join(root, "data/weather-fetches"));
+    for (const directory of requests) assert(!(await fs.readdir(path.join(root, "data/weather-fetches", directory))).includes("response.json"));
+});

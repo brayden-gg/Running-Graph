@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from storage import import_data, inspect_database
 from weather import fetch_weather, frontend_weather, normalize, request_for, weather_history
-from weather_backfill import backfill, backfill_plan
+from weather_backfill import backfill, backfill_plan, is_running, status
 
 
 class WeatherTests(unittest.TestCase):
@@ -201,6 +201,22 @@ class WeatherTests(unittest.TestCase):
         fetch_weather(self.database, 11, refresh=True, downloader=lambda url: (429, b'{}'))
         result = frontend_weather(self.database, activities_file)
         self.assertEqual(result["weatherByActivityId"]["11"]["status"], "available")
+
+    def test_weather_status_is_read_only_and_duplicate_workers_are_locked(self):
+        self.seed()
+        before = self.database.read_bytes()
+        self.assertEqual(status(self.database)["phase"], "pending")
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertFalse((self.database.parent / "weather-backfill.lock").exists())
+        def download_while_locked(url):
+            self.assertTrue(is_running(self.database))
+            self.assertEqual(status(self.database)["phase"], "running")
+            with self.assertRaisesRegex(ValueError, "already running"):
+                backfill(self.database, downloader=self.download)
+            return self.download(url)
+        backfill(self.database, downloader=download_while_locked)
+        self.assertFalse(is_running(self.database))
+        self.assertEqual(status(self.database)["phase"], "current")
 
 
 if __name__ == "__main__":
