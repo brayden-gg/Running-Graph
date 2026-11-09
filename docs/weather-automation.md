@@ -9,11 +9,12 @@ imports them into SQLite. This step adds weather processing after that import.
 1. Sync/Resume completes a bounded Strava batch and saves partial downloads.
 2. Activity import attempts to bring SQLite up to date.
 3. If import is current, the server checks weather coverage. Pending work starts
-   a background batch of at most **25 activities**, with at least one second
-   between request starts. A current cache makes this step a no-op.
+   background processing in batches of at most **25 activities**, with at least
+   one second between request starts. Successful batches continue automatically
+   until no work remains. A current cache makes this step a no-op.
 4. The page displays weather progress independently of Strava/import. When the
-   worker finishes, the page reloads saved chart data. If work remains, use
-   **Resume Weather** to continue without syncing Strava again.
+   processing finishes, the page reloads saved chart data. **Resume Weather** is
+   for interrupted work; **Retry Weather** retries errors without syncing Strava.
 
 The same handoff runs after **Retry Activity Import** succeeds. A failed import
 leaves weather waiting; a failed/rate-limited Strava batch can still process
@@ -65,7 +66,8 @@ python3 scripts/storage.py weather-status
 python3 scripts/storage.py weather-backfill --limit 25
 ```
 
-The background process has a two-minute timeout. If interrupted, completed rows
+Each batch subprocess has a two-minute timeout; successful batches continue
+without another click. If interrupted, completed rows
 remain committed; the next status check shows remaining work for retry. A
 damaged result/manifest or unavailable Python/SQLite reports an error instead of
 discarding data or restarting Strava.

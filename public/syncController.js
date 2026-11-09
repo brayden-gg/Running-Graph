@@ -1,12 +1,43 @@
-function createSyncController({ fetch, loadData, onState, setTimer = setInterval, clearTimer = clearInterval }) {
-    const state = { busy: false, importBusy: false, weatherStarting: false, weatherStatus: null, analysisStarting: false, analysisStatus: null, activityImport: null, lastSuccessfulSync: null, connectionRequired: false, pendingSync: null, message: "Showing saved activities." };
+function createSyncController({ fetch, loadData, onState, setTimer = setInterval, clearTimer = clearInterval, now = () => Date.now() }) {
+    const state = { serverBusy: false, syncProgress: null, busy: false, importBusy: false, weatherStarting: false, weatherStatus: null, analysisStarting: false, analysisStatus: null, activityImport: null, lastSuccessfulSync: null, connectionRequired: false, pendingSync: null, message: "Showing saved activities." };
     let polling = false;
     let operation = 0;
     let backgroundTimer = null;
+    let resumeTimer = null;
+    let lastDataRefresh = now();
+    function nextAction() {
+        if (state.busy || state.serverBusy) return { kind: "busy", label: state.syncProgress?.phase === "importing" ? "Importing…" : "Syncing…", disabled: true };
+        if (state.importBusy || state.activityImport?.phase === "running") return { kind: "busy", label: "Importing…", disabled: true };
+        if (state.weatherStarting || state.weatherStatus?.phase === "running") return { kind: "busy", label: "Processing Weather…", disabled: true };
+        if (state.analysisStarting || state.analysisStatus?.phase === "running") return { kind: "busy", label: "Calculating Analysis…", disabled: true };
+        // Finish saved local work before spending more Strava requests. These
+        // stages remain available during a Strava cooldown or auth failure.
+        if (["pending", "failed"].includes(state.activityImport?.phase)) return { kind: "import", label: state.activityImport.phase === "failed" ? "Retry Import" : "Continue Import" };
+        if (state.activityImport?.phase === "current") {
+            if (["pending", "failed"].includes(state.weatherStatus?.phase)) return { kind: "weather", label: state.weatherStatus.phase === "failed" ? "Retry Weather" : "Continue Weather" };
+            if (state.weatherStatus?.phase === "current" && ["pending", "failed"].includes(state.analysisStatus?.phase)) return { kind: "analysis", label: state.analysisStatus.phase === "failed" ? "Retry Analysis" : "Continue Analysis" };
+        }
+        if (state.connectionRequired) return { kind: "connect", label: "Connect Strava" };
+        return { kind: "sync", label: state.pendingSync ? "Resume Sync" : "Sync Strava", disabled: Date.parse(state.pendingSync?.retryAt) > now() };
+    }
     const notify = changes => {
         Object.assign(state, changes);
-        if ((state.weatherStatus?.phase === "running" || state.analysisStatus?.phase === "running") && backgroundTimer === null) backgroundTimer = setTimer(refreshStatus, 1000);
-        if (state.weatherStatus?.phase !== "running" && state.analysisStatus?.phase !== "running" && backgroundTimer !== null) { clearTimer(backgroundTimer); backgroundTimer = null; }
+        const retryAt = Date.parse(state.pendingSync?.retryAt);
+        const remaining = Number.isFinite(retryAt) ? Math.max(0, retryAt - now()) : 0;
+        state.resumeWaiting = remaining > 0;
+        state.resumeMessage = !state.pendingSync ? "" : remaining > 0
+            ? `Strava rate limit: try resuming after ${new Date(retryAt).toLocaleString()} (${Math.floor(Math.ceil(remaining / 1000) / 60)}m ${Math.ceil(remaining / 1000) % 60}s remaining).`
+            : Number.isFinite(retryAt) ? "Rate-limit reset reached. You can try Resume Sync."
+            : state.pendingSync.pauseReason === "rate_limit" ? "Strava did not provide a reset time. Use Resume Sync to try again; progress is saved."
+            : "Saved progress is ready. You can resume now.";
+        // Countdown ticks are local: never probe Strava or automatically resume.
+        if (state.resumeWaiting && resumeTimer === null) resumeTimer = setTimer(() => notify({}), 1000);
+        if (!state.resumeWaiting && resumeTimer !== null) { clearTimer(resumeTimer); resumeTimer = null; }
+        const active = state.serverBusy || state.importBusy || state.activityImport?.phase === "running" ||
+            state.weatherStatus?.phase === "running" || state.analysisStatus?.phase === "running";
+        if (active && backgroundTimer === null) backgroundTimer = setTimer(refreshStatus, 1000);
+        if (!active && backgroundTimer !== null) { clearTimer(backgroundTimer); backgroundTimer = null; }
+        state.action = nextAction();
         onState({ ...state });
     };
     const processingBackground = () => state.weatherStarting || state.weatherStatus?.phase === "running" || state.analysisStarting || state.analysisStatus?.phase === "running";
@@ -21,13 +52,17 @@ function createSyncController({ fetch, loadData, onState, setTimer = setInterval
             if (revision !== operation) return;
             if (!response.ok) throw new Error(status.message || "Could not read sync history");
             const changes = {};
+            if ("inProgress" in status) changes.serverBusy = status.inProgress;
+            if ("progress" in status) changes.syncProgress = status.progress;
+            const importFinished = state.activityImport?.phase === "running" && status.activityImport && status.activityImport.phase !== "running";
+            const syncFinished = state.serverBusy && status.inProgress === false;
             if (status.activityImport) changes.activityImport = status.activityImport;
             const weatherFinished = state.weatherStatus?.phase === "running" && status.weatherStatus && status.weatherStatus.phase !== "running";
             const analysisFinished = state.analysisStatus?.phase === "running" && status.analysisStatus && status.analysisStatus.phase !== "running";
             if (status.analysisStatus) changes.analysisStatus = status.analysisStatus;
             if (status.weatherStatus) changes.weatherStatus = status.weatherStatus;
             if ("pendingSync" in status) changes.pendingSync = status.pendingSync;
-            if (!state.busy && status.pendingSync) changes.message = "Saved sync progress is available. Use Resume Sync to continue.";
+            if (!state.busy && status.pendingSync) changes.message = "Saved sync progress is available. The button continues the next unfinished step.";
             if (status.lastSuccessfulSync && (!state.lastSuccessfulSync || Date.parse(status.lastSuccessfulSync) >= Date.parse(state.lastSuccessfulSync))) {
                 changes.lastSuccessfulSync = status.lastSuccessfulSync;
             }
@@ -37,7 +72,12 @@ function createSyncController({ fetch, loadData, onState, setTimer = setInterval
                     : `Checking Strava activities (page ${status.progress.page})…`;
             }
             notify(changes);
-            if (weatherFinished || analysisFinished) {
+            // Update chart data and its coverage text during processing, not only
+            // after the entire weather/analysis backlog finishes.
+            const backgroundActive = state.serverBusy || state.activityImport?.phase === "running" ||
+                state.weatherStatus?.phase === "running" || state.analysisStatus?.phase === "running";
+            if (importFinished || syncFinished || weatherFinished || analysisFinished || (backgroundActive && now() - lastDataRefresh >= 5000)) {
+                lastDataRefresh = now();
                 try { await loadData(); } catch (_) { /* Retain the existing chart if refresh fails. */ }
             }
         } catch (error) {
@@ -48,7 +88,8 @@ function createSyncController({ fetch, loadData, onState, setTimer = setInterval
     }
 
     async function run() {
-        if (state.busy || state.importBusy || processingBackground()) return;
+        if (state.busy || state.serverBusy || state.importBusy || processingBackground()) return;
+        if (Date.parse(state.pendingSync?.retryAt) > now()) { notify({}); return; }
         operation++;
         notify({ busy: true, connectionRequired: false, message: "Checking Strava for new activities…" });
         const timer = setTimer(refreshStatus, 1000);
@@ -84,12 +125,12 @@ function createSyncController({ fetch, loadData, onState, setTimer = setInterval
         } finally {
             operation++;
             clearTimer(timer);
-            notify({ busy: false });
+            notify({ busy: false, serverBusy: false, syncProgress: null });
         }
     }
 
     async function runImport() {
-        if (state.busy || state.importBusy || processingBackground()) return;
+        if (state.busy || state.serverBusy || state.importBusy || processingBackground()) return;
         operation++;
         notify({ importBusy: true, activityImport: { phase: "running" }, message: "Importing saved activities…" });
         let imported = false;
@@ -112,7 +153,7 @@ function createSyncController({ fetch, loadData, onState, setTimer = setInterval
     }
 
     async function runWeather() {
-        if (state.busy || state.importBusy || processingBackground()) return;
+        if (state.busy || state.serverBusy || state.importBusy || processingBackground()) return;
         operation++;
         notify({ weatherStarting: true });
         try {
@@ -129,7 +170,7 @@ function createSyncController({ fetch, loadData, onState, setTimer = setInterval
     }
 
     async function runAnalysis() {
-        if (state.busy || state.importBusy || processingBackground()) return;
+        if (state.busy || state.serverBusy || state.importBusy || processingBackground()) return;
         operation++;
         notify({ analysisStarting: true });
         try {
@@ -145,7 +186,16 @@ function createSyncController({ fetch, loadData, onState, setTimer = setInterval
         }
     }
 
-    return { run, runImport, runWeather, runAnalysis, refreshStatus };
+    async function continueWork() {
+        const action = nextAction();
+        if (action.disabled) return;
+        if (action.kind === "import") return runImport();
+        if (action.kind === "weather") return runWeather();
+        if (action.kind === "analysis") return runAnalysis();
+        if (action.kind === "sync") return run();
+    }
+
+    return { run, runImport, runWeather, runAnalysis, continueWork, refreshStatus };
 }
 
 if (typeof module !== "undefined") module.exports = { createSyncController };

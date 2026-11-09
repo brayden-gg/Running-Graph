@@ -17,11 +17,15 @@ Saved activities are automatically imported into SQLite after each sync batch.
 If that local step fails, **Retry Activity Import** resumes it without calling
 Strava. See [activity import details](./docs/activity-import.md).
 
-Successful imports start a bounded weather batch. **Resume Weather** continues
-pending work independently; see [weather automation](./docs/weather-automation.md).
+Successful imports start weather processing, continuing automatically until done.
+**Resume Weather** recovers interrupted work; see [weather automation](./docs/weather-automation.md).
 
 Once weather is complete, local race analysis runs automatically. **Resume Analysis**
 and **Retry Analysis** handle pending work independently; see [analysis automation](./docs/analysis-automation.md).
+
+One workflow button shows the next available action, including connection and
+recovery. It prioritizes unfinished saved processing before another Strava sync;
+per-stage progress stays visible.
 
 ### Feature Ideas:
 

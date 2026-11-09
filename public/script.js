@@ -101,30 +101,20 @@ async function loadSavedData() {
 }
 
 const syncButton = document.getElementById("sync-button");
-const connectButton = document.getElementById("connect-button");
-const importButton = document.getElementById("import-button");
-const analysisButton = document.getElementById("analysis-button");
-const weatherButton = document.getElementById("weather-button");
 let savedDataLoaded = false;
 const sync = createSyncController({
     fetch: (...args) => fetch(...args), loadData: loadSavedData,
     onState(state) {
-        const weatherRunning = state.weatherStarting || state.weatherStatus?.phase === "running" || state.analysisStarting || state.analysisStatus?.phase === "running";
-        syncButton.disabled = !savedDataLoaded || state.busy || state.importBusy || weatherRunning;
-        syncButton.textContent = state.busy ? "Syncing…" : state.pendingSync ? "Resume Sync" : "Sync Strava";
-        connectButton.hidden = !state.connectionRequired;
+        syncButton.disabled = !savedDataLoaded || state.action.disabled;
+        syncButton.textContent = state.action.label;
+        syncButton.dataset.action = state.action.kind;
         const activityImport = state.activityImport;
-        importButton.hidden = !activityImport || !["failed", "pending"].includes(activityImport.phase);
-        importButton.disabled = state.busy || state.importBusy || weatherRunning;
         document.getElementById("import-status").textContent = !activityImport ? "" : activityImport.phase === "current"
             ? ` Saved activity file imported (${activityImport.imported_activities} activities).`
             : activityImport.phase === "running" ? " Activity import: running…"
             : activityImport.phase === "pending" ? " Activity import is pending; downloads are saved."
             : " Activity import failed; downloads are saved. Retry the import.";
         const weather = state.weatherStatus;
-        weatherButton.hidden = !weather || !["pending", "failed"].includes(weather.phase);
-        weatherButton.disabled = state.busy || state.importBusy || weatherRunning || activityImport?.phase !== "current";
-        weatherButton.textContent = weather?.phase === "failed" ? "Retry Weather" : "Resume Weather";
         document.getElementById("weather-job-status").textContent = !weather ? "" : weather.phase === "running"
             ? ` Weather: processing${weather.progress ? " (" + weather.progress.processed + " this batch)" : ""}…`
             : weather.phase === "current" ? ` Weather for saved activities: ${weather.cached?.available || 0} available, ${weather.cached?.unavailable || 0} unavailable; none pending.`
@@ -132,9 +122,6 @@ const sync = createSyncController({
             : weather.phase === "waiting_import" ? " Weather: waiting for activity import."
             : " Weather processing stopped; completed results are saved. Retry when ready.";
         const analysis = state.analysisStatus;
-        analysisButton.hidden = !analysis || !["pending", "failed"].includes(analysis.phase);
-        analysisButton.disabled = state.busy || state.importBusy || weatherRunning || activityImport?.phase !== "current" || weather?.phase !== "current";
-        analysisButton.textContent = analysis?.phase === "failed" ? "Retry Analysis" : "Resume Analysis";
         document.getElementById("analysis-job-status").textContent = !analysis ? "" : analysis.phase === "running"
             ? " Analysis: calculating saved races…"
             : ["current", "blocked", "pending"].includes(analysis.phase)
@@ -143,15 +130,13 @@ const sync = createSyncController({
             : analysis.phase === "source_missing" ? " Analysis: pinned calculator source is missing or modified; see docs/analysis.md."
             : " Analysis processing stopped; completed results are saved. Retry when ready.";
         document.getElementById("sync-status").textContent = state.message;
+        document.getElementById("resume-status").textContent = state.resumeMessage || "";
         document.getElementById("last-sync").textContent = state.lastSuccessfulSync
             ? ` Last successful sync: ${new Date(state.lastSuccessfulSync).toLocaleString()}` : " No successful sync recorded yet.";
     },
 });
-syncButton.addEventListener("click", () => sync.run());
-importButton.addEventListener("click", () => sync.runImport());
-analysisButton.addEventListener("click", () => sync.runAnalysis());
-weatherButton.addEventListener("click", () => sync.runWeather());
-connectButton.addEventListener("click", async () => {
+syncButton.addEventListener("click", () => syncButton.dataset.action === "connect" ? connectStrava() : sync.continueWork());
+async function connectStrava() {
     try {
         const response = await fetch("/config");
         if (!response.ok) throw new Error("Could not read Strava connection settings");
@@ -164,7 +149,7 @@ connectButton.addEventListener("click", async () => {
     } catch (error) {
         document.getElementById("sync-status").textContent = error.message;
     }
-});
+}
 (async () => {
     try {
         await loadSavedData();

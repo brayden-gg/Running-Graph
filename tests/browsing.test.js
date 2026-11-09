@@ -8,14 +8,14 @@ async function page() {
     const nodes = {}, calls = [];
     let drawings = 0, destroyed = 0;
     class Element {
-        constructor() { this.children = []; this.style = {}; this.listeners = {}; this.checked = false; }
+        constructor() { this.children = []; this.style = {}; this.dataset = {}; this.listeners = {}; this.checked = false; }
         appendChild(child) { this.children.push(child); if (child.id) nodes[child.id] = child; }
         set innerHTML(value) { this.html = value; this.children = []; }
         get innerHTML() { return this.html || ""; }
         addEventListener(type, callback) { this.listeners[type] = callback; }
         getContext() { return {}; }
     }
-    for (const id of ["graph", "form", "widget", "data-status", "sync-button", "connect-button", "sync-status", "last-sync", "import-button", "import-status", "weather-button", "weather-job-status", "analysis-button", "analysis-job-status"]) nodes[id] = new Element();
+    for (const id of ["graph", "form", "widget", "data-status", "sync-button", "sync-status", "last-sync", "resume-status", "import-status", "weather-job-status", "analysis-job-status"]) nodes[id] = new Element();
     let location = new URL("http://localhost:3000/");
     const window = { outerWidth: 1400, get location() { return location; },
         history: { replaceState(a, b, url) { location = new URL(url); } }, addEventListener() {} };
@@ -88,4 +88,15 @@ test("axis-specific distance choices stay independent and titles do not accumula
     p.nodes.form.listeners.change();
     assert.equal(vm.runInContext('xAxis.optionValues.includes(xAxis.value) && yAxis.optionValues.includes(yAxis.value)', p.context), true);
     assert.deepEqual(p.calls, ["/getData", "/sync-status"]);
+});
+
+test("one workflow button renders its next action and separate recovery buttons are absent", async () => {
+    const p = await page();
+    assert.equal(p.nodes["sync-button"].textContent, "Sync Strava");
+    assert.equal(p.nodes["sync-button"].dataset.action, "sync");
+    const html = fs.readFileSync(path.join(__dirname, "../public/index.html"), "utf8");
+    for (const id of ["import-button", "weather-button", "analysis-button", "connect-button"]) {
+        assert.equal(html.includes(`id="${id}"`), false);
+        assert.equal(p.nodes[id], undefined);
+    }
 });

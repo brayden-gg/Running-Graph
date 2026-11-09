@@ -82,3 +82,34 @@ import after each batch. Import failures have an independent retry button and do
 not restart discovery or detail downloads. See [activity-import.md](activity-import.md).
 Successful imports now start bounded weather processing; see
 [weather-automation.md](weather-automation.md). Weather completion starts local race analysis; see [analysis-automation.md](analysis-automation.md).
+
+## Knowing when to resume
+
+A saved rate-limit reset time appears beside the sync status with a live
+countdown. Resume Sync is disabled until that time, then becomes available with
+“Rate-limit reset reached. You can try Resume Sync.” The countdown survives page
+reloads through the saved checkpoint and ticks locally without API requests.
+It does not resume automatically. Another user of the same quota may still
+consume capacity, so the reset time permits a retry rather than guaranteeing it.
+
+A normal batch pause is immediately resumable. If Strava's response supplied no
+usable reset time, the page says so and leaves manual retry available. Existing
+weather/import/analysis processing can independently keep the sync button disabled.
+
+## One workflow button
+
+The page has one action button. Its label changes to show the next operation:
+Sync Strava, Resume Sync, Continue/Retry Import, Continue/Retry Weather,
+Continue/Retry Analysis, or Connect Strava. Separate per-stage status text remains
+visible. During processing the button shows the running stage and is disabled.
+
+Saved local work takes priority over another Strava request, so weather, analysis
+or import can be recovered while Strava is cooling down. Once saved processing
+is complete, the button resumes an unfinished sync or checks for new activities.
+A Strava countdown disables only an action that would call Strava. Successful
+weather and analysis batches continue automatically without button presses.
+
+While any sync, activity import, weather or analysis job is running, the page
+polls local status once per second. This includes an import already running when
+the page opens. Saved chart data and coverage counts refresh every five seconds
+during processing and when a stage finishes. Polling never launches remote work.

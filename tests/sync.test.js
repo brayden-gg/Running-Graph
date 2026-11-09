@@ -6,10 +6,10 @@ const path = require("node:path");
 const { createSyncController } = require("../public/syncController");
 const { createSyncStore } = require("../server/syncStatus");
 
-function controller(fetch, loadData = async () => {}) {
+function controller(fetch, loadData = async () => {}, now = () => Date.now()) {
     const states = [];
     const timers = new Set();
-    const sync = createSyncController({ fetch, loadData, onState: state => states.push(state),
+    const sync = createSyncController({ fetch, loadData, now, onState: state => states.push(state),
         setTimer: callback => { const tick = () => callback(); timers.add(tick); return tick; }, clearTimer: id => timers.delete(id) });
     return { sync, states, timers };
 }
@@ -252,4 +252,137 @@ test("analysis-only retry invokes only its local endpoint and retains other stag
     assert.equal(c.states.at(-1).analysisStarting, false);
     assert.equal(c.states.at(-1).connectionRequired, false);
     assert.equal(c.timers.size, 1);
+});
+
+
+test("saved rate-limit countdown survives page reload and expires locally without API calls", async () => {
+    let clock = Date.parse("2026-11-09T12:00:00Z"), calls = 0;
+    const c = controller(async url => {
+        calls++;
+        assert.equal(url, "/sync-status");
+        return response(200, { pendingSync: { pauseReason: "rate_limit", retryAt: "2026-11-09T12:02:00Z" } });
+    }, async () => {}, () => clock);
+    await c.sync.refreshStatus();
+    assert.equal(c.states.at(-1).resumeWaiting, true);
+    assert.match(c.states.at(-1).resumeMessage, /2m 0s remaining/);
+    await c.sync.run();
+    assert.equal(calls, 1);
+    clock += 61000;
+    await [...c.timers][0]();
+    assert.match(c.states.at(-1).resumeMessage, /0m 59s remaining/);
+    clock += 59000;
+    await [...c.timers][0]();
+    assert.equal(c.states.at(-1).resumeWaiting, false);
+    assert.match(c.states.at(-1).resumeMessage, /reset reached/);
+    assert.equal(c.timers.size, 0);
+    assert.equal(calls, 1);
+});
+
+test("batch pauses are immediately resumable and unknown rate-limit resets are explicit", async () => {
+    for (const pauseReason of ["batch_limit", "rate_limit"]) {
+        const c = controller(async () => response(200, { pendingSync: { pauseReason } }));
+        await c.sync.refreshStatus();
+        assert.equal(c.states.at(-1).resumeWaiting, false);
+        assert.equal(c.timers.size, 0);
+        assert.match(c.states.at(-1).resumeMessage, pauseReason === "batch_limit" ? /resume now/ : /did not provide a reset time/);
+    }
+});
+
+test("one button chooses saved local recovery before Strava, including during cooldown", async () => {
+    const fixtures = [
+        { activityImport: { phase: "failed" }, endpoint: "/import-activities", kind: "import", label: "Retry Import" },
+        { activityImport: { phase: "pending" }, endpoint: "/import-activities", kind: "import", label: "Continue Import" },
+        { activityImport: { phase: "current" }, weatherStatus: { phase: "failed" }, endpoint: "/process-weather", kind: "weather", label: "Retry Weather" },
+        { activityImport: { phase: "current" }, weatherStatus: { phase: "pending" }, endpoint: "/process-weather", kind: "weather", label: "Continue Weather" },
+        { activityImport: { phase: "current" }, weatherStatus: { phase: "current" }, analysisStatus: { phase: "failed" }, endpoint: "/process-analysis", kind: "analysis", label: "Retry Analysis" },
+        { activityImport: { phase: "current" }, weatherStatus: { phase: "current" }, analysisStatus: { phase: "pending" }, endpoint: "/process-analysis", kind: "analysis", label: "Continue Analysis" },
+    ];
+    for (const fixture of fixtures) {
+        const calls = [];
+        const c = controller(async url => {
+            calls.push(url);
+            if (url === "/sync-status") return response(200, { ...fixture, pendingSync: { pauseReason: "rate_limit", retryAt: "2099-01-01T00:00:00Z" } });
+            assert.equal(url, fixture.endpoint);
+            return response(200, { activityImport: { phase: "current" }, weatherStatus: { phase: "current" }, analysisStatus: { phase: "current" } });
+        });
+        await c.sync.refreshStatus();
+        assert.equal(c.states.at(-1).action.kind, fixture.kind);
+        assert.equal(c.states.at(-1).action.label, fixture.label);
+        assert.equal(Boolean(c.states.at(-1).action.disabled), false);
+        await c.sync.continueWork();
+        assert.deepEqual(calls, ["/sync-status", fixture.endpoint]);
+        assert.equal(c.states.at(-1).action.kind, "sync");
+        assert.equal(c.states.at(-1).action.disabled, true);
+    }
+});
+
+test("one button exposes connection, resume, busy and new-sync actions", async () => {
+    const c = controller(async url => response(url === "/update" ? 401 : 200, {}));
+    await c.sync.refreshStatus();
+    assert.equal(c.states.at(-1).action.label, "Sync Strava");
+    await c.sync.continueWork();
+    assert.equal(c.states.at(-1).action.kind, "connect");
+    await c.sync.continueWork(); // A connect action never invokes an API sync.
+    const running = controller(async () => response(200, { weatherStatus: { phase: "running" } }));
+    await running.sync.refreshStatus();
+    assert.equal(running.states.at(-1).action.disabled, true);
+    assert.equal(running.states.at(-1).action.label, "Processing Weather…");
+    const paused = controller(async () => response(200, { pendingSync: { pauseReason: "batch_limit" } }));
+    await paused.sync.refreshStatus();
+    assert.equal(paused.states.at(-1).action.label, "Resume Sync");
+    assert.equal(paused.states.at(-1).action.disabled, false);
+});
+
+test("an import-only running snapshot keeps polling until the button and saved data catch up", async () => {
+    let finished = false, reloads = 0;
+    const calls = [];
+    const c = controller(async url => {
+        calls.push(url);
+        assert.equal(url, "/sync-status");
+        return response(200, { activityImport: { phase: finished ? "current" : "running" },
+            weatherStatus: { phase: "current" }, analysisStatus: { phase: "current" } });
+    }, async () => reloads++);
+    await c.sync.refreshStatus();
+    assert.equal(c.states.at(-1).action.label, "Importing…");
+    assert.equal(c.timers.size, 1);
+    finished = true;
+    await [...c.timers][0]();
+    assert.equal(c.states.at(-1).action.label, "Sync Strava");
+    assert.equal(c.timers.size, 0);
+    assert.equal(reloads, 1);
+    assert.deepEqual(calls, ["/sync-status", "/sync-status"]);
+});
+
+test("weather coverage refreshes during processing every five seconds and again at completion", async () => {
+    let clock = 0, reloads = 0, finished = false;
+    const calls = [];
+    const c = controller(async url => {
+        calls.push(url);
+        assert.equal(url, "/sync-status");
+        return response(200, { activityImport: { phase: "current" }, weatherStatus: { phase: finished ? "current" : "running" } });
+    }, async () => reloads++, () => clock);
+    await c.sync.refreshStatus();
+    assert.equal(reloads, 0);
+    for (clock = 1000; clock <= 11000; clock += 1000) await [...c.timers][0]();
+    assert.equal(reloads, 2);
+    finished = true;
+    await [...c.timers][0]();
+    assert.equal(reloads, 3);
+    assert.equal(c.timers.size, 0);
+    assert(calls.every(url => url === "/sync-status"));
+});
+
+test("a page opened during server-side sync continues observing it through completion", async () => {
+    let finished = false, reloads = 0;
+    const c = controller(async () => response(200, { inProgress: !finished,
+        progress: finished ? null : { phase: "importing" }, activityImport: { phase: "current" },
+        weatherStatus: { phase: "current" }, analysisStatus: { phase: "current" } }), async () => reloads++);
+    await c.sync.refreshStatus();
+    assert.equal(c.states.at(-1).action.label, "Importing…");
+    assert.equal(c.timers.size, 1);
+    finished = true;
+    await [...c.timers][0]();
+    assert.equal(c.states.at(-1).action.disabled, false);
+    assert.equal(c.timers.size, 0);
+    assert.equal(reloads, 1);
 });

@@ -31,23 +31,31 @@ function createAnalysisProcessor(root, execute = promisify(execFile)) {
                 (current.phase === "failed" && (automatic || !Number.isInteger(current.pending)))) return current;
             lastError = null;
             progress = null;
-            const child = execute("python3", [script, "--database", path.join(root, "data/running.sqlite3"), "analysis-backfill",
-                "--limit", "25"],
-                { cwd: root, timeout: 120000, maxBuffer: 1024 * 1024 });
-            let buffer = "";
-            child.child?.stderr?.on("data", chunk => {
-                buffer += chunk.toString();
-                const lines = buffer.split("\n");
-                buffer = lines.pop();
-                for (const line of lines) {
-                    try { progress = JSON.parse(line); } catch (_) { /* Diagnostic line, not progress. */ }
+            // Keep ownership across batches so status and duplicate starts see
+            // one continuous job. Batch size bounds backups and child timeouts.
+            job = (async () => {
+                while (true) {
+                    const child = execute("python3", [script, "--database", path.join(root, "data/running.sqlite3"), "analysis-backfill",
+                        "--limit", "25"],
+                        { cwd: root, timeout: 120000, maxBuffer: 1024 * 1024 });
+                    let buffer = "";
+                    child.child?.stderr?.on("data", chunk => {
+                        buffer += chunk.toString();
+                        const lines = buffer.split("\n");
+                        buffer = lines.pop();
+                        for (const line of lines) {
+                            try { progress = JSON.parse(line); } catch (_) { /* Diagnostic line, not progress. */ }
+                        }
+                    });
+                    const { stdout } = await child;
+                    const result = JSON.parse(stdout);
+                    if (result.error || result.interrupted) throw new Error("Processing stopped");
+                    if (!Number.isInteger(result.remaining) || result.remaining < 0) throw new Error("Invalid remaining count");
+                    if (result.remaining === 0) return;
+                    if (!Number.isInteger(result.processed) || result.processed <= 0) throw new Error("Processing made no progress");
                 }
-            });
-            job = Promise.resolve(child).then(({ stdout }) => {
-                const result = JSON.parse(stdout);
-                if (result.error || result.interrupted) lastError = "Analysis processing stopped. Completed results are saved; retry when ready.";
-            }).catch(error => {
-                lastError = "Analysis processing failed. Completed results are saved; retry when ready.";
+            })().catch(() => {
+                lastError = "Analysis processing stopped. Completed results are saved; retry when ready.";
             }).finally(() => { job = null; externalRunning = false; });
             return { ...current, phase: "running", progress: null };
         } catch (error) {

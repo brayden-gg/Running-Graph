@@ -2,7 +2,7 @@ const { execFile } = require("child_process");
 const { promisify } = require("util");
 const path = require("path");
 
-function createWeatherProcessor(root, execute = promisify(execFile)) {
+function createWeatherProcessor(root, execute = promisify(execFile), pause = ms => new Promise(resolve => setTimeout(resolve, ms))) {
     const script = path.resolve(__dirname, "../scripts/storage.py");
     let completed = async () => {};
     let job = null, starting = false, externalRunning = false, progress = null, lastError = null;
@@ -32,27 +32,37 @@ function createWeatherProcessor(root, execute = promisify(execFile)) {
                 (current.phase === "failed" && (automatic || !Number.isInteger(current.pending)))) return current;
             lastError = null;
             progress = null;
-            const child = execute("python3", [script, "--database", path.join(root, "data/running.sqlite3"), "weather-backfill",
-                "--limit", "25", "--delay", "1", "--progress-every", "1"],
-                { cwd: root, timeout: 120000, maxBuffer: 1024 * 1024 });
-            let buffer = "";
-            child.child?.stderr?.on("data", chunk => {
-                buffer += chunk.toString();
-                const lines = buffer.split("\n");
-                buffer = lines.pop();
-                for (const line of lines) {
-                    try { progress = JSON.parse(line); } catch (_) { /* Diagnostic line, not progress. */ }
+            // Keep ownership across batches so status and duplicate starts see
+            // one continuous job. Batch size bounds backups and child timeouts.
+            job = (async () => {
+                while (true) {
+                    const child = execute("python3", [script, "--database", path.join(root, "data/running.sqlite3"), "weather-backfill",
+                        "--limit", "25", "--delay", "1", "--progress-every", "1"],
+                        { cwd: root, timeout: 120000, maxBuffer: 1024 * 1024 });
+                    let buffer = "";
+                    child.child?.stderr?.on("data", chunk => {
+                        buffer += chunk.toString();
+                        const lines = buffer.split("\n");
+                        buffer = lines.pop();
+                        for (const line of lines) {
+                            try { progress = JSON.parse(line); } catch (_) { /* Diagnostic line, not progress. */ }
+                        }
+                    });
+                    const { stdout } = await child;
+                    const result = JSON.parse(stdout);
+                    if (result.stopped_on_error || result.interrupted) throw new Error("Processing stopped");
+                    if (!Number.isInteger(result.remaining) || result.remaining < 0) throw new Error("Invalid remaining count");
+                    // Downstream errors do not change successful weather coverage.
+                    if (result.remaining === 0) {
+                        await Promise.resolve().then(() => completed()).catch(() => {});
+                        return;
+                    }
+                    if (!Number.isInteger(result.processed) || result.processed <= 0) throw new Error("Processing made no progress");
+                    // Keep request spacing across subprocess batch boundaries too.
+                    await pause(1000);
                 }
-            });
-            job = Promise.resolve(child).then(({ stdout }) => {
-                const result = JSON.parse(stdout);
-                if (result.stopped_on_error || result.interrupted) lastError = "Weather processing stopped. Completed results are saved; retry when ready.";
-                else if (result.remaining === 0) {
-                    // A downstream failure must not change successful weather coverage.
-                    Promise.resolve().then(() => completed()).catch(() => {});
-                }
-            }).catch(error => {
-                lastError = "Weather processing failed. Completed results are saved; retry when ready.";
+            })().catch(() => {
+                lastError = "Weather processing stopped. Completed results are saved; retry when ready.";
             }).finally(() => { job = null; externalRunning = false; });
             return { ...current, phase: "running", progress: null };
         } catch (error) {

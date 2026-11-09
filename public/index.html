@@ -57,11 +57,8 @@
         <br />
         <div style="clear: both; font-family: 'Helvetica Neue'; padding-top: 8px">
             <button id="sync-button" type="button" disabled>Sync Strava</button>
-            <button id="connect-button" type="button" hidden>Connect Strava</button>
-            <button id="import-button" type="button" hidden>Retry Activity Import</button>
-            <button id="analysis-button" type="button" hidden>Resume Analysis</button>
-            <button id="weather-button" type="button" hidden>Resume Weather</button>
             <span id="sync-status" role="status">Loading saved activities…</span>
+            <span id="resume-status" role="status" aria-live="off"></span>
             <span id="last-sync"></span>
             <span id="import-status" role="status"></span>
             <span id="analysis-job-status" role="status"></span>
