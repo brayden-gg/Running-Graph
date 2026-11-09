@@ -1,10 +1,10 @@
-# SQLite migration: steps 2 and 3
+# SQLite migration and frontend data
 
-The Express app still reads activities and weather from the original JSON files.
-It now reads recovered race analysis from SQLite by activity ID. SQLite activity
+The Express app still reads activities from the original JSON file.
+It reads weather and recovered race analysis from SQLite by activity ID. SQLite activity
 storage has not yet replaced Strava's JSON synchronization.
 Step 2 imported activities. Step 3 recovers uniquely matched race analysis from
-the archived source files. Weather migration is still pending.
+the archived source files. Historical weather is backfilled and connected to the frontend.
 
 ## Commands
 
@@ -49,7 +49,7 @@ versions are rejected rather than automatically altered.
 | `import_runs`, `import_sources` | Import history, snapshot paths, source hashes |
 | `import_activities` | Exact activity version and array index for each import |
 | `current_activities` | Latest imported version per activity, retaining absent IDs |
-| `weather` | Empty ID-linked table reserved for the weather migration |
+| `weather` | Versioned ID-linked Open-Meteo results and retrieval attempts |
 | `race_analysis` | Recovered analysis with source evidence; calculations remain unverified |
 
 The original source snapshots preserve original formatting and all weather and
@@ -163,11 +163,11 @@ directory.
 
 Restart `node index.js` and refresh the browser after this change. Python 3 must
 be available on the Node process's PATH. `server/analysisStore.js` runs the
-read-only `frontend-analysis` command with a timeout; no additional packages or
+read-only `frontend-data` command with a timeout; no additional packages or
 database writes are needed to serve analysis.
 
-`/getData` returns `analysisByActivityId` and `analysisInfo` instead of the legacy
-`equiv` array. The browser attaches analysis only when both the ID matches and
+`/getData` returns `analysisByActivityId`, `analysisInfo`, `weatherByActivityId`,
+and `weatherInfo` instead of the legacy positional arrays. The browser attaches analysis only when both the ID matches and
 the activity is a run classified as a race. The reader also compares the live
 activity payload hash to the version used during recovery. Changed versions are
 withheld until reimported and reviewed. Missing analysis stays missing.
@@ -179,10 +179,13 @@ chart and ID lookups. Browser-driven analysis generation from array lengths is
 removed, and `/updateRaceAnalysis` returns HTTP 409 without modifying files.
 Generating new analysis by ID remains a later step.
 
-Weather is still read using the legacy JSON layout; this change does not certify
-its associations. Missing weather records have an explicit fallback to prevent
-undefined-record errors. Historical weather replacement remains the next step.
+Weather is now attached by activity ID. Start-date or start-location changes
+withhold cached weather until refreshed; renaming an activity does not invalidate
+weather. Missing, unavailable and stale records remain explicit. There is no
+fallback to the original weather array.
 
-The step 4 single-activity adapter and its preservation/inspection commands are
-documented in [weather.md](weather.md). Weather backfill and frontend weather
-switching are separate review checkpoints.
+Weather commands, completed backfill coverage, and the frontend connection are
+documented in [weather.md](weather.md). Positional `/delete/:until` and
+`/reloadAtIndex/:index/:runId` commands now return HTTP 409 without modifying files.
+The retired `/weather/:loc` route returns HTTP 410 without making a request.
+Activity refresh by ID and analysis recalculation remain later steps.

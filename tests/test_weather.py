@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from storage import import_data, inspect_database
-from weather import fetch_weather, normalize, request_for, weather_history
+from weather import fetch_weather, frontend_weather, normalize, request_for, weather_history
 from weather_backfill import backfill, backfill_plan
 
 
@@ -172,6 +172,35 @@ class WeatherTests(unittest.TestCase):
         for options in [{"delay": 0}, {"limit": 0}, {"delay": float("nan")}, {"limit": 4001}]:
             with self.assertRaises(ValueError):
                 backfill(self.database, **options)
+
+    def test_frontend_weather_by_id_and_stale_detection(self):
+        self.seed()
+        fetch_weather(self.database, 11, downloader=self.download)
+        activities_file = self.root / "strava-data.json"
+        activities_file.write_text(json.dumps([{"id": 22, "start_latlng": []}, self.activity]))
+        before = self.database.read_bytes()
+        result = frontend_weather(self.database, activities_file)
+        self.assertEqual(result["weatherByActivityId"]["11"]["payload"]["temperature"], 70)
+        self.assertEqual(result["weatherByActivityId"]["22"]["status"], "unavailable")
+        self.assertEqual(self.database.read_bytes(), before)
+        # Rename changes do not invalidate weather; input time/location changes do.
+        activities_file.write_text(json.dumps([{**self.activity, "name": "Renamed"}]))
+        self.assertEqual(frontend_weather(self.database, activities_file)["weatherInfo"]["available"], 1)
+        activities_file.write_text(json.dumps([{**self.activity, "start_latlng": [43, -72]}]))
+        result = frontend_weather(self.database, activities_file)
+        self.assertEqual(result["weatherByActivityId"]["11"]["status"], "stale")
+        self.assertEqual(result["weatherInfo"]["stale"], 1)
+
+    def test_frontend_weather_handles_failure_and_prefers_cached_success(self):
+        self.seed()
+        activities_file = self.root / "strava-data.json"
+        fetch_weather(self.database, 11, downloader=lambda url: (429, b'{}'))
+        result = frontend_weather(self.database, activities_file)
+        self.assertEqual(result["weatherByActivityId"]["11"]["status"], "missing")
+        fetch_weather(self.database, 11, downloader=self.download)
+        fetch_weather(self.database, 11, refresh=True, downloader=lambda url: (429, b'{}'))
+        result = frontend_weather(self.database, activities_file)
+        self.assertEqual(result["weatherByActivityId"]["11"]["status"], "available")
 
 
 if __name__ == "__main__":

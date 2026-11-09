@@ -6,6 +6,10 @@ const { prepareActivityData } = require("../public/activityData");
 
 const race = { id: 11, type: "Run", workout_type: 1 };
 const recovered = { activity_id: 11, status: "unverified", payload: { equivalent_times: { "1 mile": 300 } } };
+const weatherRecord = { activity_id: 11, status: "available", provider: "open-meteo-era5", payload: {
+    time: 1593745200, temperature: 74.3, apparentTemperature: 77.7, humidity: 0.82, windSpeed: 9,
+    units: { temperature: "fahrenheit", apparentTemperature: "fahrenheit", humidity: "fraction", windSpeed: "mph" },
+} };
 
 test("ID lookup remains correct when activities reorder", () => {
     for (const activities of [[race, { id: 22, type: "Run" }], [{ id: 22, type: "Run" }, race]]) {
@@ -38,6 +42,55 @@ test("analysis-dependent metrics skip activities without recovered analysis", ()
     }
 });
 
+test("weather follows activity ID through reordering and never uses the legacy array", () => {
+    for (const activities of [[race, { id: 22 }], [{ id: 22 }, race]]) {
+        const data = prepareActivityData({ strava: activities, weatherByActivityId: { 11: weatherRecord }, weather: [weatherRecord.payload, weatherRecord.payload] });
+        assert.equal(data.strava.find(a => a.id === 11).weather.temperature, 74.3);
+        assert(data.strava.find(a => a.id === 22).weather.error);
+        assert.equal(data.strava.find(a => a.id === 22).weather.temperature, undefined);
+    }
+});
+
+test("missing, stale, malformed and mismatched weather cannot enter charts as valid values", () => {
+    for (const record of [undefined, { ...weatherRecord, activity_id: 99 }, { ...weatherRecord, status: "stale" },
+        { ...weatherRecord, payload: { ...weatherRecord.payload, temperature: null } },
+        { ...weatherRecord, payload: { ...weatherRecord.payload, humidity: 82 } },
+        { ...weatherRecord, payload: { ...weatherRecord.payload, units: { temperature: "celsius" } } }]) {
+        const data = prepareActivityData({ strava: [race], weatherByActivityId: { 11: record } });
+        assert(data.strava[0].weather.error);
+        assert.equal(data.strava[0].weather.temperature, undefined);
+    }
+});
+
+test("chart detail clicks preserve conditional height and handle missing weather", async () => {
+    const nodes = { graph: { getContext: () => ({}) }, widget: {}, "weather-status": {} };
+    const context = vm.createContext({
+        console: { log() {} }, document: { getElementById: id => nodes[id] },
+        points: [], graph: undefined, filterTextInc: { value: "." }, filterTextExc: { value: "a^" },
+        xAxis: { value: "date" }, yAxis: { value: "date" }, activityType: { value: "Run" },
+        enableTrendLine: { value: "off" }, xLabel: "date", yLabel: "date",
+        units: { date: { generate: run => run.id, display: String, title: "Date" } },
+        Chart: class {
+            constructor(ctx, config) { this.config = config; this.options = config.options; this.scales = { "x-axis-1": { min: 0, max: 100 } }; }
+            destroy() {}
+            getElementAtEvent(event) { return [{ _chart: this, _datasetIndex: 0, _index: event.index }]; }
+        },
+    });
+    const source = fs.readFileSync(require.resolve("../public/script.js"), "utf8");
+    vm.runInContext(source.slice(source.indexOf("function makeChart(data)"), source.indexOf("function calcPace(")) + "\nthis.render = makeChart;", context);
+    const data = prepareActivityData({ strava: [
+        { id: 11, name: "Located run", type: "Run" }, { id: 22, name: "No location", type: "Run" },
+    ], weatherByActivityId: { 11: weatherRecord } });
+    context.render(data);
+    await nodes.graph.onclick({ index: 0 });
+    assert(nodes.widget.innerHTML.includes('height="300"'));
+    assert(nodes.widget.innerHTML.includes("74&deg;"));
+    assert(nodes["weather-status"].textContent.includes("Open-Meteo / ERA5"));
+    await nodes.graph.onclick({ index: 1 });
+    assert(nodes.widget.innerHTML.includes('height="131"'));
+    assert(nodes["weather-status"].textContent.includes("not been fetched"));
+});
+
 function serverHarness(readAnalysis) {
     const routes = {};
     const app = { listen() {}, use() {}, get(p, fn) { routes[p] = fn; }, post(p, fn) { routes[p] = fn; } };
@@ -59,12 +112,14 @@ function serverHarness(readAnalysis) {
     return { routes, response, writes: () => writes };
 }
 
-test("getData supplies ID-linked data without the positional analysis array", async () => {
-    const h = serverHarness(async () => ({ analysisByActivityId: { 11: recovered }, analysisInfo: { unverified: 1 } }));
+test("getData supplies ID-linked data without positional analysis or weather arrays", async () => {
+    const h = serverHarness(async () => ({ analysisByActivityId: { 11: recovered }, analysisInfo: { unverified: 1 }, weatherByActivityId: { 11: weatherRecord } }));
     await h.routes["/getData"]({}, h.response);
     assert.equal(h.response.code, 200);
     assert.equal(h.response.body.analysisByActivityId[11], recovered);
     assert.equal(h.response.body.equiv, undefined);
+    assert.equal(h.response.body.weather, undefined);
+    assert.equal(h.response.body.weatherByActivityId[11], weatherRecord);
 });
 
 test("database failure preserves activities without positional fallback", async () => {
@@ -73,11 +128,22 @@ test("database failure preserves activities without positional fallback", async 
     assert.equal(h.response.body.strava[0].id, 11);
     assert(h.response.body.analysisInfo.warning);
     assert.equal(Object.keys(h.response.body.analysisByActivityId).length, 0);
+    assert(h.response.body.weatherInfo.warning);
+    assert.equal(Object.keys(h.response.body.weatherByActivityId).length, 0);
 });
 
 test("legacy analysis write endpoint cannot modify files", async () => {
     const h = serverHarness(async () => ({}));
     await h.routes["/updateRaceAnalysis"]({ body: { data: [recovered.payload] } }, h.response);
     assert.equal(h.response.code, 409);
+    assert.equal(h.writes(), 0);
+});
+
+test("retired coordinate and positional repair routes cannot fetch or modify data", async () => {
+    const h = serverHarness(async () => ({}));
+    for (const route of ["/weather/:loc", "/delete/:until", "/reloadAtIndex/:index/:runId"]) {
+        await h.routes[route]({}, h.response);
+        assert([409, 410].includes(h.response.code));
+    }
     assert.equal(h.writes(), 0);
 });

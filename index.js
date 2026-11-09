@@ -63,10 +63,8 @@ app.use(
     })
 );
 
-app.get("/weather/:loc", async (request, response) => {
-    const apiResp = await fetch(`https://api.darksky.net/forecast/${process.env.WEATHER_KEY}/${request.params.loc}`);
-    const json = await apiResp.json();
-    response.json(json.currently);
+app.get("/weather/:loc", (request, response) => {
+    response.status(410).json({ message: "Coordinate-based weather lookup is retired. Use saved weather by activity ID from /getData." });
 });
 
 app.get("/quit", async (request, response) => {
@@ -83,7 +81,6 @@ app.get("/update", async (request, response) => {
     let changed = false;
     try {
         STRAVA_DATA = JSON.parse(await fsp.readFile("strava-data.json", "utf8"));
-        const WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
         const mostRecentId = STRAVA_DATA.length ? STRAVA_DATA[0].id : null;
         const existingIds = new Set(STRAVA_DATA.map(activity => activity.id));
         const ids = [];
@@ -115,7 +112,7 @@ app.get("/update", async (request, response) => {
             await fsp.rename("strava-data.json.tmp", "strava-data.json");
             changed = false;
         }
-        response.json({ strava: STRAVA_DATA, weather: WEATHER_DATA });
+        response.json({ strava: STRAVA_DATA });
     } catch (error) {
         // Preserve successful downloads when a later request hits a limit.
         if (changed) {
@@ -135,17 +132,15 @@ app.get("/update", async (request, response) => {
 app.get("/getData", async (request, response) => {
     try {
         const STRAVA_DATA = JSON.parse(await fsp.readFile("strava-data.json", "utf8"));
-        const WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
         let analysis;
         try {
             analysis = await readAnalysis();
         } catch (error) {
-            console.error("Could not read ID-linked race analysis:", error.message);
-            analysis = { analysisByActivityId: {}, analysisInfo: { warning: "Race analysis is unavailable. Check the SQLite database and Python installation." } };
+            console.error("Could not read ID-linked weather and race analysis:", error.message);
+            analysis = { analysisByActivityId: {}, analysisInfo: { warning: "Race analysis is unavailable. Check the SQLite database and Python installation." }, weatherByActivityId: {}, weatherInfo: { warning: "Saved weather is unavailable. Check the SQLite database and Python installation." } };
         }
         response.json({
             strava: STRAVA_DATA,
-            weather: WEATHER_DATA,
             ...analysis,
         });
     } catch (error) {
@@ -163,82 +158,13 @@ app.post("/updateRaceAnalysis", async (request, response) => {
     response.status(409).json({ message: "Legacy positional analysis writes are disabled. ID-based generation is pending." });
 });
 
-app.get("/delete/:until", async (request, response) => {
-    let until = request.params.until;
-
-    let STRAVA_DATA = JSON.parse(await fsp.readFile("strava-data.json", "utf8"));
-    let WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
-    let ANALYSIS_DATA = JSON.parse(await fsp.readFile("race-analysis.json", "utf8"));
-
-    STRAVA_DATA = STRAVA_DATA.slice(until);
-    WEATHER_DATA = WEATHER_DATA.slice(until);
-
-    let equiv_del = Math.max(ANALYSIS_DATA.length - WEATHER_DATA.length, 0);
-
-    ANALYSIS_DATA = ANALYSIS_DATA.slice(equiv_del);
-
-    await fsp.writeFile("strava-data.json", JSON.stringify(STRAVA_DATA));
-    console.log("Last " + until + " Strava Data Deleted Successfully");
-
-    await fsp.writeFile("weather-data.json", JSON.stringify(WEATHER_DATA));
-    console.log("Last " + until + " Weather Data Deleted Successfully");
-
-    await fsp.writeFile("race-analysis.json", JSON.stringify(ANALYSIS_DATA));
-    console.log("Last " + equiv_del + " Race Analysis Deleted Successfully");
-    response.end();
+// Retain the source files; legacy positional repair commands can discard or misalign them.
+app.get("/delete/:until", (request, response) => {
+    response.status(409).json({ message: "Positional deletion is disabled to preserve source data." });
 });
 
-app.get("/reloadAtIndex/:index/:runId", async (request, response) => {
-    let index = +request.params.index;
-    let runId = +request.params.runId;
-
-    let STRAVA_DATA = JSON.parse(await fsp.readFile("strava-data.json", "utf8"));
-    let WEATHER_DATA = JSON.parse(await fsp.readFile("weather-data.json", "utf8"));
-    let ANALYSIS_DATA = JSON.parse(await fsp.readFile("race-analysis.json", "utf8"));
-
-    let stravaJson;
-    try {
-        stravaJson = await stravaGet(`activities/${runId ? runId : STRAVA_DATA[index].id}`);
-        if (!stravaJson.id) throw new Error("Invalid Strava activity response");
-    } catch (error) {
-        return response.status(error.status || 500).json({ message: error.message, errors: error.details || [] });
-    }
-
-    let weatherReplace;
-
-    if (stravaJson.start_latlng && stravaJson.start_latlng.length) {
-        const weatherResp = await fetch(`https://api.darksky.net/forecast/${process.env.WEATHER_KEY}/${stravaJson.start_latlng[0]},${stravaJson.start_latlng[1]},${new Date(stravaJson.start_date).valueOf() / 1000}`);
-        const weatherJson = await weatherResp.json();
-        weatherReplace = weatherJson.error ? weatherJson : weatherJson.currently;
-    } else {
-        weatherReplace = {
-            error: "No location data",
-        };
-    }
-
-    STRAVA_DATA.splice(index, 1);
-    STRAVA_DATA = [...STRAVA_DATA.slice(0, index), stravaJson, ...STRAVA_DATA.slice(index)];
-
-    WEATHER_DATA.splice(index, 1);
-    WEATHER_DATA = [...WEATHER_DATA.slice(0, index), weatherReplace, ...WEATHER_DATA.slice(index)];
-
-    let analysisIndex = ANALYSIS_DATA.length - STRAVA_DATA.length + index + 1;
-    if (analysisIndex > 0) {
-        ANALYSIS_DATA = ANALYSIS_DATA.slice(analysisIndex);
-    }
-
-    await fsp.writeFile("strava-data.json", JSON.stringify(STRAVA_DATA));
-    console.log("Strava Data Reloaded Successfully");
-
-    await fsp.writeFile("weather-data.json", JSON.stringify(WEATHER_DATA));
-    console.log("Weather Data Reloaded Successfully");
-
-    await fsp.writeFile("race-analysis.json", JSON.stringify(ANALYSIS_DATA));
-    console.log("Last " + analysisIndex + " Race Analysis Deleted Successfully");
-    response.json({
-        strava: stravaJson,
-        weather: weatherReplace,
-    });
+app.get("/reloadAtIndex/:index/:runId", (request, response) => {
+    response.status(409).json({ message: "Positional reload is disabled. Activity refresh by ID is a later migration step." });
 });
 
 app.get("/fixCode/:code", async (request, response) => {

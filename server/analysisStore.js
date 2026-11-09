@@ -6,7 +6,7 @@ const run = promisify(execFile);
 
 async function readAnalysis() {
     const root = path.resolve(__dirname, "..");
-    const { stdout } = await run("python3", [path.join(root, "scripts/storage.py"), "frontend-analysis"], {
+    const { stdout } = await run("python3", [path.join(root, "scripts/storage.py"), "frontend-data"], {
         cwd: root,
         maxBuffer: 4 * 1024 * 1024,
         timeout: 15000,

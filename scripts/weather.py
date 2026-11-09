@@ -173,3 +173,32 @@ def weather_history(database, activity_id):
         return [{**dict(row), "payload_json": json.loads(row["payload_json"]),
                  "provenance_json": json.loads(row["provenance_json"])} for row in connection.execute(
                      "SELECT * FROM weather WHERE activity_id=? ORDER BY id", (activity_id,))]
+
+
+def frontend_weather(database, activities_file):
+    activities = json.loads(Path(activities_file).read_bytes())
+    records = {}
+    counts = {"available": 0, "unavailable": 0, "missing": 0, "stale": 0}
+    with read_only(database) as connection:
+        require_schema(connection)
+        for activity in activities:
+            activity_id = activity.get("id")
+            if not activity_id:
+                continue
+            request, unavailable = request_for(activity)
+            _, signature = request_signature(activity)
+            cached = cached_result(connection, activity_id, signature, unavailable)
+            if cached:
+                record = {"activity_id": activity_id, "provider": PROVIDER,
+                          "status": cached["status"], "payload": cached["payload"]}
+            elif unavailable:
+                record = {"activity_id": activity_id, "status": "unavailable", "payload": {"error": unavailable}}
+            else:
+                previous = connection.execute("SELECT provenance_json FROM weather WHERE activity_id=? AND provider=?", (activity_id, PROVIDER)).fetchall()
+                same_inputs = any(json.loads(row[0]).get("request_signature") == signature for row in previous)
+                status = "stale" if previous and not same_inputs else "missing"
+                record = {"activity_id": activity_id, "status": status, "payload": {"error":
+                    "Weather needs refreshing after an activity change" if status == "stale" else "Weather has not been fetched successfully for this activity"}}
+            records[str(activity_id)] = record
+            counts[record["status"]] += 1
+    return {"weatherByActivityId": records, "weatherInfo": counts}

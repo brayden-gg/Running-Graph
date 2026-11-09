@@ -2,8 +2,7 @@
 
 This adapter uses the [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api).
 Single-activity requests and an explicit resumable batch command are available.
-The approved initial backfill is complete. The frontend has not switched weather
-sources yet.
+The approved initial backfill is complete. The frontend now reads this weather by activity ID from SQLite.
 
 ```sh
 python3 scripts/storage.py weather-fetch 3706182948
@@ -55,11 +54,10 @@ archives remain intact. No schema change is required. HTTP failures (including
 the CLI exits unsuccessfully and does not automatically retry. Run one storage
 writer at a time, as with imports and migrations.
 
-Next review: inspect a few actual provider samples and confirm units/time
-selection. A separately approved step will add a resumable, throttled backfill,
-then wire ID-linked weather into the frontend and replace the remaining Dark Sky
-routes and attribution. Temperature-adjusted analysis remains unverified until
-recalculated with the replacement weather.
+Sample validation and backfill are complete. The frontend uses ID-linked weather
+and Open-Meteo attribution; remaining Dark Sky calls have been retired.
+Temperature-adjusted analysis remains unverified until recalculated with the
+replacement weather.
 
 ## Validated samples
 
@@ -141,5 +139,30 @@ records successful checks of all 1510 raw response hashes, normalization and UTC
 hour selections, source-file hashes, database integrity, the pre-batch backup,
 and preservation of all preexisting records including 118 race analyses.
 Repeating the backfill was verified to make no requests or writes when coverage
-is complete. Historical weather display and analysis recalculation remain
-separately reviewed steps.
+is complete. Historical weather is now displayed through ID lookups; analysis recalculation
+remains a separately reviewed step.
+
+
+## Step 6: frontend weather connection
+
+Restart `node index.js` and refresh the page to load this change. `/getData` reads
+cached weather and analysis using the read-only `frontend-data` command. Browsing
+makes no weather-provider requests. Activity synchronization still uses the JSON
+activity file, and a new activity needs an import and weather retrieval before
+it has cached weather. Automated import/sync integration remains pending.
+
+Weather follows activity IDs through filtering and reordering. The reader checks
+the recorded request signature against the current activity's start date and
+coordinates. Changed inputs are marked stale until retrieved again. A failed
+refresh does not hide an older successful result for unchanged inputs. The
+frontend checks required numeric values and units before plotting or formatting.
+Unavailable weather has an explicit message and is omitted from weather axes.
+
+The detail panel labels weather as an Open-Meteo / ERA5 estimate and shows the
+selected UTC hour. The existing 300px/131px iframe-height rule remains. The page
+links to Open-Meteo for attribution. Recovered race calculations retain their
+unverified labels and are not recomputed by this change.
+
+The original weather JSON, all SQLite records, and all archives remain intact.
+Old positional repair routes are disabled to prevent their array slicing from
+altering archived source data. There are no remaining runtime Dark Sky calls.

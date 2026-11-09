@@ -96,6 +96,12 @@ function showDataStatus(extra = "") {
     if (info.stale) parts.push(`${info.stale} analyses withheld because their activity data changed.`);
     const missing = data?.strava.filter(run => run.type === "Run" && run.workout_type === 1 && !run.race_analysis).length;
     if (missing) parts.push(`${missing} races have no linked analysis.`);
+    const weather = data?.weatherInfo || {};
+    if (weather.warning) parts.push(weather.warning);
+    if (weather.available) parts.push(`Weather linked for ${weather.available} activities.`);
+    if (weather.unavailable) parts.push(`${weather.unavailable} activities have no usable historical weather.`);
+    if (weather.missing) parts.push(`${weather.missing} activities await weather retrieval.`);
+    if (weather.stale) parts.push(`${weather.stale} weather records withheld because the start time or location changed.`);
     if (extra) parts.push(extra);
     document.getElementById("data-status").textContent = parts.filter(Boolean).join(" ");
 }
@@ -140,7 +146,7 @@ function makeChart(data) {
 
     for (let i = 0; i < stravaData.length; i++) {
         const run = stravaData[i];
-        const weather = data.weather[run.index] || { error: "Weather unavailable" };
+        const weather = run.weather;
 
         let xs = units[xAxis.value].generate(run, weather);
         let ys = units[yAxis.value].generate(run, weather);
@@ -383,6 +389,7 @@ function makeChart(data) {
                                 `
                                         : ""
                                 }
+                                <p id="weather-status" class="run split" style="clear: both; text-align: center"></p>
                                 ${run.workout_type == 1 ? `<p class="run split" style="clear: both; text-align: center">${run.race_analysis ? "Recovered race analysis; calculations unverified." : "No linked race analysis available."}</p>` : ""}
                                 <div id="not-analysis">
                                 ${
@@ -440,6 +447,9 @@ function makeChart(data) {
                                         : ""
                                 }
                                 `;
+
+            document.getElementById("weather-status").textContent = weather.error ||
+                `Open-Meteo / ERA5 estimate at ${new Date(weather.time * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC (hour at or before start).`;
 
             if (run.workout_type == 1 && run.race_analysis) {
                 let predictedRun = {
@@ -565,7 +575,7 @@ async function getAdjustedHillsTime(run, hypclimb) {
 
 async function getAdjustedTempTime(run, weather) {
     // convert to run at other temperature
-    if (weather?.error) {
+    if (!weather || weather.error || !Number.isFinite(weather.apparentTemperature)) {
         return run.elapsed_time;
     }
 

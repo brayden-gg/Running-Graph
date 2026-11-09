@@ -213,6 +213,11 @@ def frontend_analysis(database, activities_file):
     }}
 
 
+def frontend_data(database, activities_file):
+    from weather import frontend_weather
+    return {**frontend_analysis(database, activities_file), **frontend_weather(database, activities_file)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, default=ROOT / "data" / "running.sqlite3")
@@ -230,6 +235,8 @@ def main():
     analysis_reader.add_argument("activity_id", type=int)
     frontend_reader = commands.add_parser("frontend-analysis", help="Read-only ID lookup for the Express app")
     frontend_reader.add_argument("--activities-file", type=Path, default=ROOT / "strava-data.json")
+    data_reader = commands.add_parser("frontend-data", help="Read-only ID-linked weather and analysis for Express")
+    data_reader.add_argument("--activities-file", type=Path, default=ROOT / "strava-data.json")
     weather_fetcher = commands.add_parser("weather-fetch", help="Fetch and cache ONE imported activity's historical weather")
     weather_fetcher.add_argument("activity_id", type=int)
     weather_fetcher.add_argument("--refresh", action="store_true", help="Append a new version even if cached; retains old records")
@@ -258,6 +265,8 @@ def main():
             result = analysis_history(args.database, args.activity_id)
         elif args.command == "frontend-analysis":
             result = frontend_analysis(args.database, args.activities_file)
+        elif args.command == "frontend-data":
+            result = frontend_data(args.database, args.activities_file)
         elif args.command == "weather-fetch":
             from weather import fetch_weather
             result = fetch_weather(args.database, args.activity_id, args.refresh)
