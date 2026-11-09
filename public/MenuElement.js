@@ -33,7 +33,9 @@ class DropdownMenuElement extends MenuElement {
         console.log(this.optionNames, this.optionValues);
 
         let query = new URLSearchParams(window.location.search);
-        this.value = query.get(this.queryParamName) ?? options.defaultValue ?? this.optionValues[0];
+        const requested = query.get(this.queryParamName);
+        this.value = this.optionValues.includes(requested) ? requested :
+            this.optionValues.includes(options.defaultValue) ? options.defaultValue : this.optionValues[0];
     }
 
     createElement() {
@@ -42,7 +44,6 @@ class DropdownMenuElement extends MenuElement {
         let selectElt = document.createElement("select");
         selectElt.id = this.queryParamName;
         selectElt.name = this.queryParamName;
-        selectElt.setAttribute("onchange", "this.form.submit()");
         selectElt.style.float = "left";
         selectElt.style.margin = "0px";
         for (let i = 0; i < this.optionNames.length; i++) {
@@ -76,7 +77,6 @@ class InputMenuElement extends MenuElement {
         inputElt.id = this.queryParamName;
         inputElt.name = this.queryParamName;
         inputElt.type = "text";
-        inputElt.setAttribute("onchange", "this.form.submit()");
         inputElt.style.float = "left";
         inputElt.style.margin = "0px";
         if (this.value != "a^" && this.value != ".") {
@@ -104,7 +104,6 @@ class CheckboxMenuElement extends MenuElement {
         inputElt.id = this.queryParamName;
         inputElt.name = this.queryParamName;
         inputElt.type = "checkbox";
-        inputElt.setAttribute("onchange", "this.form.submit()");
         inputElt.style.float = "left";
         inputElt.style.margin = "0px";
         inputElt.style.marginTop = "5px";

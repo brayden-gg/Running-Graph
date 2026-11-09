@@ -55,6 +55,12 @@
             <form id="form"></form>
         </div>
         <br />
+        <div style="clear: both; font-family: 'Helvetica Neue'; padding-top: 8px">
+            <button id="sync-button" type="button" disabled>Sync Strava</button>
+            <button id="connect-button" type="button" hidden>Connect Strava</button>
+            <span id="sync-status" role="status">Loading saved activities…</span>
+            <span id="last-sync"></span>
+        </div>
         <p id="data-status" role="status" style="clear: both; font-family: 'Helvetica Neue'; font-size: 13px"></p>
 
         <div style="width: 1500; border-right: 300px">
@@ -84,6 +90,7 @@
         <script src="MenuElement.js"></script>
 
         <script src="activityData.js"></script>
+        <script src="syncController.js"></script>
         <script src="script.js"></script>
     </body>
 </html>

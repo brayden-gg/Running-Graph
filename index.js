@@ -3,10 +3,12 @@ const fs = require("fs");
 const fsp = fs.promises;
 const fetch = require("node-fetch");
 const { readAnalysis } = require("./server/analysisStore");
+const { readSyncStatus, recordSyncSuccess, saveSyncedActivities } = require("./server/syncStatus");
 const app = express();
 require("dotenv").config();
 let config = JSON.parse(fs.readFileSync("config.json", "utf8"));
 let updateInProgress = false;
+let syncProgress = null;
 
 const server = app.listen(3000, () => {
     console.log("Listening at 3000");
@@ -77,6 +79,7 @@ app.get("/update", async (request, response) => {
         return response.status(409).json({ message: "An update is already running" });
     }
     updateInProgress = true;
+    syncProgress = { phase: "listing", page: 1, completed: 0, total: 0 };
     let STRAVA_DATA;
     let changed = false;
     try {
@@ -86,6 +89,7 @@ app.get("/update", async (request, response) => {
         const ids = [];
         let found = false;
         for (let page = 1; !found; page++) {
+            syncProgress.page = page;
             const activities = await stravaGet(`athlete/activities?per_page=200&page=${page}`);
             if (!Array.isArray(activities)) throw new Error("Invalid Strava activity list");
             if (!activities.length) break;
@@ -101,24 +105,25 @@ app.get("/update", async (request, response) => {
             }
         }
         // Oldest first: a later update can resume from the latest saved success.
+        syncProgress = { phase: "downloading", completed: 0, total: ids.length };
         for (let i = ids.length - 1; i >= 0; i--) {
             const activity = await stravaGet(`activities/${ids[i]}`);
             if (activity.id !== ids[i]) throw new Error("Invalid Strava activity response");
             STRAVA_DATA.unshift(activity);
             changed = true;
+            syncProgress.completed++;
         }
         if (changed) {
-            await fsp.writeFile("strava-data.json.tmp", JSON.stringify(STRAVA_DATA));
-            await fsp.rename("strava-data.json.tmp", "strava-data.json");
+            await saveSyncedActivities(STRAVA_DATA);
             changed = false;
         }
-        response.json({ strava: STRAVA_DATA });
+        const status = await recordSyncSuccess({ addedActivities: ids.length, totalActivities: STRAVA_DATA.length });
+        response.json({ addedActivities: ids.length, ...status });
     } catch (error) {
         // Preserve successful downloads when a later request hits a limit.
         if (changed) {
             try {
-                await fsp.writeFile("strava-data.json.tmp", JSON.stringify(STRAVA_DATA));
-                await fsp.rename("strava-data.json.tmp", "strava-data.json");
+                await saveSyncedActivities(STRAVA_DATA);
             } catch (saveError) {
                 console.error("Could not save partial Strava update:", saveError.message);
             }
@@ -126,6 +131,16 @@ app.get("/update", async (request, response) => {
         response.status(error.status || 500).json({ message: error.message, errors: error.details || [] });
     } finally {
         updateInProgress = false;
+        syncProgress = null;
+    }
+});
+
+app.get("/sync-status", async (request, response) => {
+    response.set("Cache-Control", "no-store");
+    try {
+        response.json({ ...await readSyncStatus(), inProgress: updateInProgress, progress: syncProgress });
+    } catch (error) {
+        response.status(500).json({ message: "Could not read sync history", inProgress: updateInProgress, progress: syncProgress });
     }
 });
 

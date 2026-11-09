@@ -15,7 +15,7 @@ python3 scripts/storage.py import
 python3 scripts/storage.py inspect
 python3 scripts/storage.py history 8903630679
 python3 -m unittest discover -s tests -v
-node --test tests/activityData.test.js
+node --test tests/*.test.js
 ```
 
 Import creates `data/running.sqlite3` and a unique directory in `data/archive/`.
@@ -189,3 +189,37 @@ documented in [weather.md](weather.md). Positional `/delete/:until` and
 `/reloadAtIndex/:index/:runId` commands now return HTTP 409 without modifying files.
 The retired `/weather/:loc` route returns HTTP 410 without making a request.
 Activity refresh by ID and analysis recalculation remain later steps.
+
+
+## Step 7: browsing and explicit synchronization
+
+Opening the page reads `/getData` and `/sync-status` only. It never calls Strava
+or Open-Meteo automatically. Filters, axes, activity type and trend lines redraw
+from the loaded dataset without navigation or fetches. Control choices remain
+in the URL using `history.replaceState`, so bookmarked views still work. Invalid
+regular expressions show an error while retaining the previous chart. Each axis
+keeps independent distance options instead of mutating shared metric definitions.
+
+**Sync Strava** explicitly invokes the existing update endpoint. The button is
+disabled while syncing; the server also rejects overlapping updates. Local status
+polls show listing/download progress. A successful sync reloads cached data and
+records its completion time in a new `data/sync-history/UUID.json` file. This time
+survives a server restart. Existing datasets do not acquire a fabricated previous
+sync time: the page reports no recorded successful sync until one completes.
+
+Failed, partial, or rate-limited updates do not advance the last successful time.
+The page can reload partial saved downloads, retains its existing chart if that
+reload fails, and does not retry automatically. HTTP 401 shows a **Connect
+Strava** button; browsing no longer redirects to authorization. Connection only
+begins when that button is clicked. HTTP 429 displays a rate-limit message.
+
+Before any successful or partial sync replaces `strava-data.json`, its exact
+previous bytes are copied to `data/activity-sync-snapshots/UUID.json`. The updated
+file is then written via a temporary file and rename. Snapshots and sync history
+are never automatically deleted. No source files, database records, or real
+Strava data were changed during step 7 verification; API behavior was mocked.
+
+Strava sync still updates JSON activities only. New activities need an explicit
+SQLite import and weather retrieval; generating new race analysis by ID and
+automating these storage steps remain pending. Sync is not a weather backfill or
+an analysis recalculation operation.

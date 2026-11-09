@@ -1,0 +1,104 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { createSyncController } = require("../public/syncController");
+const { createSyncStore } = require("../server/syncStatus");
+
+function controller(fetch, loadData = async () => {}) {
+    const states = [];
+    const timers = new Set();
+    const sync = createSyncController({ fetch, loadData, onState: state => states.push(state),
+        setTimer: callback => { timers.add(callback); return callback; }, clearTimer: id => timers.delete(id) });
+    return { sync, states, timers };
+}
+const response = (status, body) => ({ ok: status === 200, status, json: async () => body });
+
+test("reading sync status never triggers an update", async () => {
+    const calls = [];
+    const c = controller(async url => { calls.push(url); return response(200, { lastSuccessfulSync: "2026-11-08T20:00:00Z" }); });
+    await c.sync.refreshStatus();
+    assert.deepEqual(calls, ["/sync-status"]);
+    assert.equal(c.states.at(-1).lastSuccessfulSync, "2026-11-08T20:00:00Z");
+});
+
+test("explicit sync reloads saved data and records completion", async () => {
+    let reloads = 0;
+    const c = controller(async url => {
+        assert.equal(url, "/update");
+        return response(200, { addedActivities: 2, lastSuccessfulSync: "2026-11-08T21:00:00Z" });
+    }, async () => reloads++);
+    await c.sync.run();
+    assert.equal(reloads, 1);
+    assert.equal(c.states.at(-1).busy, false);
+    assert.equal(c.states.at(-1).lastSuccessfulSync, "2026-11-08T21:00:00Z");
+    assert.match(c.states.at(-1).message, /2 activities added/);
+    assert.equal(c.timers.size, 0);
+});
+
+test("duplicate clicks send one update and progress polling is read-only", async () => {
+    let finish;
+    let updates = 0;
+    const c = controller(async url => {
+        if (url === "/sync-status") return response(200, { progress: { phase: "downloading", completed: 1, total: 3 } });
+        updates++;
+        return new Promise(resolve => { finish = resolve; });
+    });
+    const running = c.sync.run();
+    await c.sync.run();
+    await [...c.timers][0]();
+    assert.match(c.states.at(-1).message, /1 of 3/);
+    assert.equal(updates, 1);
+    finish(response(200, { addedActivities: 3 }));
+    await running;
+    assert.equal(c.timers.size, 0);
+});
+
+test("401 requests connection and 429 stays rate-limited without retry", async () => {
+    for (const code of [401, 429]) {
+        let updates = 0;
+        const c = controller(async () => { updates++; return response(code, {}); });
+        await c.sync.run();
+        assert.equal(updates, 1);
+        assert.equal(c.states.at(-1).connectionRequired, code === 401);
+        assert.equal(c.states.at(-1).busy, false);
+        assert.equal(c.states.at(-1).lastSuccessfulSync, null);
+        assert.match(c.states.at(-1).message, code === 401 ? /Connect Strava/ : /rate limit/);
+    }
+});
+
+test("network failure releases the button and does not overwrite successful time", async () => {
+    const c = controller(async url => {
+        if (url === "/sync-status") return response(200, { lastSuccessfulSync: "2026-11-08T20:00:00Z" });
+        throw new Error("offline");
+    });
+    await c.sync.refreshStatus();
+    await c.sync.run();
+    assert.equal(c.states.at(-1).busy, false);
+    assert.equal(c.states.at(-1).lastSuccessfulSync, "2026-11-08T20:00:00Z");
+    assert.equal(c.timers.size, 0);
+});
+
+test("sync history survives a new store instance and keeps prior events", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "graph-sync-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const first = createSyncStore(root);
+    assert.deepEqual(await first.readSyncStatus(), { lastSuccessfulSync: null });
+    const result = await first.recordSyncSuccess({ addedActivities: 2 });
+    assert.equal((await createSyncStore(root).readSyncStatus()).lastSuccessfulSync, result.lastSuccessfulSync);
+    await first.recordSyncSuccess({ addedActivities: 0 });
+    assert.equal((await fs.readdir(path.join(root, "data/sync-history"))).length, 2);
+});
+
+test("activity sync snapshots preserve the exact previous source bytes", async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "graph-sync-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const source = '[\n {"id": 11}\n]\n';
+    await fs.writeFile(path.join(root, "strava-data.json"), source);
+    await createSyncStore(root).saveSyncedActivities([{ id: 22 }, { id: 11 }]);
+    const directory = path.join(root, "data/activity-sync-snapshots");
+    const names = await fs.readdir(directory);
+    assert.equal(await fs.readFile(path.join(directory, names[0]), "utf8"), source);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, "strava-data.json"))), [{ id: 22 }, { id: 11 }]);
+});

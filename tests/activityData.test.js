@@ -70,6 +70,8 @@ test("chart detail clicks preserve conditional height and handle missing weather
         xAxis: { value: "date" }, yAxis: { value: "date" }, activityType: { value: "Run" },
         enableTrendLine: { value: "off" }, xLabel: "date", yLabel: "date",
         units: { date: { generate: run => run.id, display: String, title: "Date" } },
+        xMetric: { generate: run => run.id, display: String, title: "Date" },
+        yMetric: { generate: run => run.id, display: String, title: "Date" },
         Chart: class {
             constructor(ctx, config) { this.config = config; this.options = config.options; this.scales = { "x-axis-1": { min: 0, max: 100 } }; }
             destroy() {}
@@ -91,7 +93,7 @@ test("chart detail clicks preserve conditional height and handle missing weather
     assert(nodes["weather-status"].textContent.includes("not been fetched"));
 });
 
-function serverHarness(readAnalysis) {
+function serverHarness(readAnalysis, options = {}) {
     const routes = {};
     const app = { listen() {}, use() {}, get(p, fn) { routes[p] = fn; }, post(p, fn) { routes[p] = fn; } };
     const express = () => app;
@@ -102,13 +104,14 @@ function serverHarness(readAnalysis) {
         writeFile: async () => { writes++; },
     } };
     const dependencies = {
-        express, fs: fakeFs, "node-fetch": () => { throw new Error("Unexpected network request"); },
+        express, fs: fakeFs, "node-fetch": options.fetch || (() => { throw new Error("Unexpected network request"); }),
         dotenv: { config() {} }, "./server/analysisStore": { readAnalysis },
+        "./server/syncStatus": { readSyncStatus: async () => ({ lastSuccessfulSync: null }), recordSyncSuccess: options.recordSyncSuccess || (async () => ({})), saveSyncedActivities: options.saveSyncedActivities || (async () => { writes++; }) },
     };
     vm.runInNewContext(fs.readFileSync(require.resolve("../index.js"), "utf8"), {
         require: name => dependencies[name], process: { env: {} }, console: { log() {}, error() {} },
     });
-    const response = { code: 200, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
+    const response = { code: 200, set() { return this; }, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
     return { routes, response, writes: () => writes };
 }
 
@@ -145,5 +148,47 @@ test("retired coordinate and positional repair routes cannot fetch or modify dat
         await h.routes[route]({}, h.response);
         assert([409, 410].includes(h.response.code));
     }
+    assert.equal(h.writes(), 0);
+});
+
+test("read-only sync status performs no Strava requests or writes", async () => {
+    const h = serverHarness(async () => ({}));
+    await h.routes["/sync-status"]({}, h.response);
+    assert.equal(h.response.body.lastSuccessfulSync, null);
+    assert.equal(h.response.body.inProgress, false);
+    assert.equal(h.writes(), 0);
+});
+
+test("partial rate-limited sync saves valid progress and never records a successful time", async () => {
+    let successes = 0;
+    const saved = [];
+    const replies = [
+        { status: 200, body: [{ id: 33 }, { id: 22 }, { id: 11 }] },
+        { status: 200, body: { id: 22 } },
+        { status: 429, body: { message: "Rate Limit Exceeded", errors: [{ field: "overall rate limit" }] } },
+    ];
+    const h = serverHarness(async () => ({}), {
+        fetch: async () => { const reply = replies.shift(); return { ok: reply.status === 200, status: reply.status, json: async () => reply.body }; },
+        recordSyncSuccess: async () => { successes++; },
+        saveSyncedActivities: async activities => saved.push(activities),
+    });
+    await h.routes["/update"]({}, h.response);
+    assert.equal(h.response.code, 429);
+    assert.equal(successes, 0);
+    assert.equal(saved.length, 1);
+    assert.deepEqual(Array.from(saved[0], a => a.id), [22, 11]);
+    await h.routes["/sync-status"]({}, h.response);
+    assert.equal(h.response.body.inProgress, false);
+});
+
+test("completed sync records successful time, including an already up-to-date result", async () => {
+    let recorded;
+    const h = serverHarness(async () => ({}), {
+        fetch: async () => ({ ok: true, status: 200, json: async () => [{ id: 11 }] }),
+        recordSyncSuccess: async details => { recorded = details; return { lastSuccessfulSync: "2026-11-08T20:00:00Z" }; },
+    });
+    await h.routes["/update"]({}, h.response);
+    assert.equal(recorded.addedActivities, 0);
+    assert.equal(h.response.body.lastSuccessfulSync, "2026-11-08T20:00:00Z");
     assert.equal(h.writes(), 0);
 });

@@ -6,8 +6,9 @@
 
 ### SQLite migration
 
-An additive SQLite import is available for review. The app still uses its JSON
-files. See [storage commands, provenance, and recovery](./docs/storage.md).
+Activities still sync to JSON; weather and recovered race analysis are read from
+SQLite by activity ID. Chart controls work locally; use **Sync Strava** to fetch
+new activities. See [storage commands, provenance, and recovery](./docs/storage.md).
 
 ### Feature Ideas:
 

@@ -7,87 +7,73 @@ let points = [];
 let data;
 let graph;
 
-//create dropdowns
-let form = document.getElementById("form");
+const form = document.getElementById("form");
+let activityType, filterTextInc, filterTextExc, xAxis, yAxis, enableTrendLine;
+let xMetric, yMetric, xLabel, yLabel;
 
-let activityType = new DropdownMenuElement({
-    queryParamName: "activityType",
-    title: "Activity Type",
-    optionNames: ["Run", "Ride", "Workout", "Weight Training", "Handcycle", "Alpine Ski", "Rowing", "Walk"],
-    optionValues: ["Run", "Ride", "Workout", "WeightTraining", "Handcycle", "AlpineSki", "Rowing", "Walk"],
-    defaultValue: "Run",
-});
-
-form.appendChild(activityType.createElement());
-
-let filterTextInc = new InputMenuElement({
-    queryParamName: "filterInc",
-    title: "Include",
-    defaultValue: ".",
-});
-
-form.appendChild(filterTextInc.createElement());
-
-let filterTextExc = new InputMenuElement({
-    queryParamName: "filterExc",
-    title: "Exclude",
-    defaultValue: "a^",
-});
-
-form.appendChild(filterTextExc.createElement());
-
-let allowedUnits = Object.keys(units).filter(e => units[e].supportedActivityTypes == "all" || units[e].supportedActivityTypes.includes(activityType.value));
-
-let xAxis = new DropdownMenuElement({
-    queryParamName: "x",
-    title: "X-Axis",
-    optionNames: allowedUnits.map(e => units[e].title),
-    optionValues: allowedUnits,
-    defaultValue: "date",
-});
-
-form.appendChild(xAxis.createElement());
-
-if (units[xAxis.value].optionNames) {
-    let xDropdown = new DropdownMenuElement({
-        queryParamName: "xDropdown",
-        ...units[xAxis.value],
+function buildControls() {
+    form.innerHTML = "";
+    activityType = new DropdownMenuElement({
+        queryParamName: "activityType", title: "Activity Type",
+        optionNames: ["Run", "Ride", "Workout", "Weight Training", "Handcycle", "Alpine Ski", "Rowing", "Walk"],
+        optionValues: ["Run", "Ride", "Workout", "WeightTraining", "Handcycle", "AlpineSki", "Rowing", "Walk"], defaultValue: "Run",
     });
-    form.appendChild(xDropdown.createElement());
-    units[xAxis.value].generate = units[xAxis.value].getGenerate(xDropdown.value);
-    units[xAxis.value].title += " (" + xDropdown.value + ")";
+    form.appendChild(activityType.createElement());
+    filterTextInc = new InputMenuElement({ queryParamName: "filterInc", title: "Include (regex)", defaultValue: "." });
+    filterTextExc = new InputMenuElement({ queryParamName: "filterExc", title: "Exclude (regex)", defaultValue: "a^" });
+    form.appendChild(filterTextInc.createElement());
+    form.appendChild(filterTextExc.createElement());
+    const allowed = Object.keys(units).filter(key => units[key].supportedActivityTypes === "all" || units[key].supportedActivityTypes.includes(activityType.value));
+    function axis(key, title, defaultValue) {
+        const menu = new DropdownMenuElement({ queryParamName: key, title, defaultValue,
+            optionNames: allowed.map(name => units[name].title), optionValues: allowed });
+        form.appendChild(menu.createElement());
+        // Each axis owns its metric options, including when both axes use the same metric.
+        const metric = { ...units[menu.value] };
+        if (metric.optionNames) {
+            const options = new DropdownMenuElement({ ...metric, queryParamName: key + "Dropdown" });
+            form.appendChild(options.createElement());
+            metric.generate = metric.getGenerate(options.value);
+            metric.title += " (" + options.value + ")";
+        }
+        return { menu, metric };
+    }
+    const x = axis("x", "X-Axis", "date");
+    const y = axis("y", "Y-Axis", "pace");
+    xAxis = x.menu; xMetric = x.metric;
+    yAxis = y.menu; yMetric = y.metric;
+    enableTrendLine = new CheckboxMenuElement({ queryParamName: "trendLine", title: "Enable Trend Lines", defaultValue: "off" });
+    form.appendChild(enableTrendLine.createElement());
+    xLabel = `${xMetric.title} (${xMetric.symbol})`;
+    yLabel = `${yMetric.title} (${yMetric.symbol})`;
 }
 
-let yAxis = new DropdownMenuElement({
-    queryParamName: "y",
-    title: "Y-Axis",
-    optionNames: allowedUnits.map(e => units[e].title),
-    optionValues: allowedUnits,
-    defaultValue: "pace",
-});
-
-form.appendChild(yAxis.createElement());
-
-if (units[yAxis.value].optionNames) {
-    let yDropdown = new DropdownMenuElement({
-        queryParamName: "yDropdown",
-        ...units[yAxis.value],
-    });
-    form.appendChild(yDropdown.createElement());
-    units[yAxis.value].generate = units[yAxis.value].getGenerate(yDropdown.value);
-    units[yAxis.value].title += " (" + yDropdown.value + ")";
+function redrawChart() {
+    if (!data) return;
+    try {
+        // Validate before destroying the previous chart.
+        new RegExp(filterTextInc.value, "i");
+        new RegExp(filterTextExc.value, "i");
+        makeChart(data);
+        showDataStatus();
+    } catch (error) {
+        showDataStatus(error instanceof SyntaxError ? "Invalid filter expression. The previous chart is still shown." : error.message);
+    }
 }
 
-let enableTrendLine = new CheckboxMenuElement({
-    queryParamName: "trendLine",
-    title: "Enable Trend Lines",
-    defaultValue: "off",
-});
+function applyControls() {
+    const url = new URL(window.location.href);
+    for (const name of ["activityType", "filterInc", "filterExc", "x", "y", "xDropdown", "yDropdown", "trendLine"]) url.searchParams.delete(name);
+    for (const [name, value] of new FormData(form)) url.searchParams.set(name, value);
+    window.history.replaceState(null, "", url);
+    buildControls();
+    redrawChart();
+}
 
-form.appendChild(enableTrendLine.createElement());
-
-let xLabel = `${units[xAxis.value].title} (${units[xAxis.value].symbol})`;
-let yLabel = `${units[yAxis.value].title} (${units[yAxis.value].symbol})`;
+form.addEventListener("change", applyControls);
+form.addEventListener("submit", event => { event.preventDefault(); applyControls(); });
+window.addEventListener("popstate", () => { buildControls(); redrawChart(); });
+buildControls();
 
 function showDataStatus(extra = "") {
     const info = data?.analysisInfo || {};
@@ -110,28 +96,47 @@ async function loadSavedData() {
     const response = await fetch("/getData");
     if (!response.ok) throw new Error("Could not load saved activity data");
     data = prepareActivityData(await response.json());
-    makeChart(data);
-    showDataStatus();
+    redrawChart();
 }
 
+const syncButton = document.getElementById("sync-button");
+const connectButton = document.getElementById("connect-button");
+let savedDataLoaded = false;
+const sync = createSyncController({
+    fetch: (...args) => fetch(...args), loadData: loadSavedData,
+    onState(state) {
+        syncButton.disabled = !savedDataLoaded || state.busy;
+        syncButton.textContent = state.busy ? "Syncing…" : "Sync Strava";
+        connectButton.hidden = !state.connectionRequired;
+        document.getElementById("sync-status").textContent = state.message;
+        document.getElementById("last-sync").textContent = state.lastSuccessfulSync
+            ? ` Last successful sync: ${new Date(state.lastSuccessfulSync).toLocaleString()}` : " No successful sync recorded yet.";
+    },
+});
+syncButton.addEventListener("click", () => sync.run());
+connectButton.addEventListener("click", async () => {
+    try {
+        const response = await fetch("/config");
+        if (!response.ok) throw new Error("Could not read Strava connection settings");
+        const config = await response.json();
+        const url = new URL("https://www.strava.com/oauth/authorize");
+        url.search = new URLSearchParams({ client_id: config.client_id, response_type: "code",
+            redirect_uri: new URL("exchange_token.html", window.location.href).href.split("?")[0],
+            approval_prompt: "auto", scope: "activity:read_all" });
+        window.location.assign(url.href);
+    } catch (error) {
+        document.getElementById("sync-status").textContent = error.message;
+    }
+});
 (async () => {
     try {
-        const config = await (await fetch("/config")).json();
         await loadSavedData();
-        const updatedReq = await fetch("/update");
-        const updatedJson = await updatedReq.json();
-        if (!updatedReq.ok || updatedJson.errors) {
-            if (updatedReq.status === 401) {
-                window.location.replace(`https://www.strava.com/oauth/authorize?client_id=${config.client_id}&response_type=code&redirect_uri=http://localhost:3000/exchange_token.html${window.location.search}&approval_prompt=force&scope=activity:read_all`);
-            }
-            showDataStatus(updatedJson.message || "Strava update failed; showing saved activities.");
-            return;
-        }
-        // Refresh ID associations after sync; never infer missing analysis from array lengths.
-        await loadSavedData();
+        savedDataLoaded = true;
+        syncButton.disabled = false;
+        document.getElementById("sync-status").textContent = "Showing saved activities. Use Sync Strava to check for updates.";
+        await sync.refreshStatus();
     } catch (error) {
-        console.error(error);
-        showDataStatus(error.message);
+        document.getElementById("sync-status").textContent = error.message;
     }
 })();
 
@@ -148,8 +153,8 @@ function makeChart(data) {
         const run = stravaData[i];
         const weather = run.weather;
 
-        let xs = units[xAxis.value].generate(run, weather);
-        let ys = units[yAxis.value].generate(run, weather);
+        let xs = xMetric.generate(run, weather);
+        let ys = yMetric.generate(run, weather);
 
         let category = run.workout_type || 10;
 
@@ -246,8 +251,8 @@ function makeChart(data) {
                 callbacks: {
                     label: (tooltipItem, data) => {
                         let run = data.datasets[tooltipItem.datasetIndex].data[tooltipItem.index].run;
-                        let xLabel = units[xAxis.value].display(tooltipItem.xLabel);
-                        let yLabel = units[yAxis.value].display(tooltipItem.yLabel);
+                        let xLabel = xMetric.display(tooltipItem.xLabel);
+                        let yLabel = yMetric.display(tooltipItem.yLabel);
 
                         if (yAxis.value == "race_split_times") {
                             let sameRun = data.datasets[tooltipItem.datasetIndex].data.filter(e => e.run.id == run.id && e.y < tooltipItem.yLabel);
@@ -271,7 +276,7 @@ function makeChart(data) {
                             labelString: xLabel,
                         },
                         ticks: {
-                            callback: val => units[xAxis.value].display(val),
+                            callback: val => xMetric.display(val),
                             maxRotation: 0,
                             minRotation: 0,
                             autoskip: true,
@@ -286,14 +291,14 @@ function makeChart(data) {
                             labelString: yLabel,
                         },
                         ticks: {
-                            callback: val => units[yAxis.value].display(val),
+                            callback: val => yMetric.display(val),
                         },
                     },
                 ],
             },
             title: {
                 display: true,
-                text: `Visualizing ${activityType.value} Data: ${units[xAxis.value].title} vs. ${units[yAxis.value].title}`,
+                text: `Visualizing ${activityType.value} Data: ${xMetric.title} vs. ${yMetric.title}`,
                 fontSize: 60,
             },
             responsive: false,
