@@ -15,7 +15,7 @@ async function page() {
         addEventListener(type, callback) { this.listeners[type] = callback; }
         getContext() { return {}; }
     }
-    for (const id of ["graph", "form", "widget", "data-status", "sync-button", "connect-button", "sync-status", "last-sync"]) nodes[id] = new Element();
+    for (const id of ["graph", "form", "widget", "data-status", "sync-button", "connect-button", "sync-status", "last-sync", "import-button", "import-status"]) nodes[id] = new Element();
     let location = new URL("http://localhost:3000/");
     const window = { outerWidth: 1400, get location() { return location; },
         history: { replaceState(a, b, url) { location = new URL(url); } }, addEventListener() {} };

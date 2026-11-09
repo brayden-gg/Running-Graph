@@ -220,9 +220,10 @@ file is then written via a temporary file and rename. Snapshots and sync history
 are never automatically deleted. No source files, database records, or real
 Strava data were changed during step 7 verification; API behavior was mocked.
 
-Strava sync still updates JSON activities only. New activities need an explicit
-SQLite import, weather retrieval and local analysis batch. These commands remain
-separate from Sync. Backend generation is now resumable by activity ID; see
+Strava sync updates JSON activities and then attempts local SQLite import. Import
+can be retried independently without making more Strava requests; see
+[activity-import.md](activity-import.md). Weather retrieval and local analysis
+batches remain explicit commands. Backend generation is resumable by activity ID; see
 [analysis.md](analysis.md) for input review, source pinning and recovery commands.
 
 Strava discovery and downloads also persist their checkpoints across rate-limit

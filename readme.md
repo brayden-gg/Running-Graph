@@ -13,6 +13,10 @@ new activities. See [storage commands, provenance, and recovery](./docs/storage.
 Large Strava updates save their progress; use **Resume Sync** to continue across
 batches or rate-limit windows. See [sync and recovery details](./docs/sync.md).
 
+Saved activities are automatically imported into SQLite after each sync batch.
+If that local step fails, **Retry Activity Import** resumes it without calling
+Strava. See [activity import details](./docs/activity-import.md).
+
 ### Feature Ideas:
 
 -   [x] Improve file structure

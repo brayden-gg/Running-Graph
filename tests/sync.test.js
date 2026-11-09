@@ -142,3 +142,35 @@ test("a late status poll cannot restore stale Resume state after completion", as
     assert.equal(c.states.at(-1).pendingSync, null);
     assert.equal(c.states.at(-1).lastSuccessfulSync, "2026-11-09T12:00:00Z");
 });
+
+test("sync import failure is separate from a successful Strava result", async () => {
+    const c = controller(async () => response(200, { pending: false, addedActivities: 2,
+        lastSuccessfulSync: "2026-11-09T12:00:00Z", activityImport: { phase: "failed", message: "Retry import" } }));
+    await c.sync.run();
+    assert.equal(c.states.at(-1).lastSuccessfulSync, "2026-11-09T12:00:00Z");
+    assert.equal(c.states.at(-1).activityImport.phase, "failed");
+    assert.match(c.states.at(-1).message, /Sync complete/);
+});
+
+test("import-only retry calls only the local import endpoint and reloads saved data", async () => {
+    const calls = [];
+    let reloads = 0;
+    const c = controller(async (url, options) => {
+        calls.push(url);
+        assert.equal(options.method, "POST");
+        return response(200, { activityImport: { phase: "current", added_activities: 94 } });
+    }, async () => reloads++);
+    await c.sync.runImport();
+    assert.deepEqual(calls, ["/import-activities"]);
+    assert.equal(reloads, 1);
+    assert.equal(c.states.at(-1).importBusy, false);
+    assert.equal(c.states.at(-1).activityImport.phase, "current");
+});
+
+test("a disconnected import retry remains retryable without triggering sync", async () => {
+    const c = controller(async url => { assert.equal(url, "/import-activities"); throw new Error("offline"); });
+    await c.sync.runImport();
+    assert.equal(c.states.at(-1).importBusy, false);
+    assert.equal(c.states.at(-1).activityImport.phase, "failed");
+    assert.equal(c.states.at(-1).connectionRequired, false);
+});

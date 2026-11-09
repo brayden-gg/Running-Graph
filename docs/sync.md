@@ -77,6 +77,7 @@ completion, reset-time handling, and corrupted persistence. Tests use temporary
 directories and mocked Strava responses. No live sync was performed to verify
 this change, and existing source files and SQLite records were not modified.
 
-Sync still writes activities to JSON. SQLite import, weather retrieval and local
-race-analysis generation remain explicit steps; connecting these into one
-pipeline is the next separate change.
+Sync still writes activities to JSON and now automatically attempts local SQLite
+import after each batch. Import failures have an independent retry button and do
+not restart discovery or detail downloads. See [activity-import.md](activity-import.md).
+Weather retrieval and local race-analysis generation remain explicit steps.

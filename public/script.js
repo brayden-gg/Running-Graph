@@ -102,19 +102,29 @@ async function loadSavedData() {
 
 const syncButton = document.getElementById("sync-button");
 const connectButton = document.getElementById("connect-button");
+const importButton = document.getElementById("import-button");
 let savedDataLoaded = false;
 const sync = createSyncController({
     fetch: (...args) => fetch(...args), loadData: loadSavedData,
     onState(state) {
-        syncButton.disabled = !savedDataLoaded || state.busy;
+        syncButton.disabled = !savedDataLoaded || state.busy || state.importBusy;
         syncButton.textContent = state.busy ? "Syncing…" : state.pendingSync ? "Resume Sync" : "Sync Strava";
         connectButton.hidden = !state.connectionRequired;
+        const activityImport = state.activityImport;
+        importButton.hidden = !activityImport || !["failed", "pending"].includes(activityImport.phase);
+        importButton.disabled = state.busy || state.importBusy;
+        document.getElementById("import-status").textContent = !activityImport ? "" : activityImport.phase === "current"
+            ? ` Activity import: up to date (${activityImport.imported_activities} activities).`
+            : activityImport.phase === "running" ? " Activity import: running…"
+            : activityImport.phase === "pending" ? " Activity import is pending; downloads are saved."
+            : " Activity import failed; downloads are saved. Retry the import.";
         document.getElementById("sync-status").textContent = state.message;
         document.getElementById("last-sync").textContent = state.lastSuccessfulSync
             ? ` Last successful sync: ${new Date(state.lastSuccessfulSync).toLocaleString()}` : " No successful sync recorded yet.";
     },
 });
 syncButton.addEventListener("click", () => sync.run());
+importButton.addEventListener("click", () => sync.runImport());
 connectButton.addEventListener("click", async () => {
     try {
         const response = await fetch("/config");

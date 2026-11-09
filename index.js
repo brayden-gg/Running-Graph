@@ -5,6 +5,7 @@ const fetch = require("node-fetch");
 const { readAnalysis, previewAnalysis } = require("./server/analysisStore");
 const syncStore = require("./server/syncStatus");
 const { runStravaSync, pendingStatus, validateCheckpoint, rateLimitReset } = require("./server/stravaSync");
+const activityImporter = require("./server/activityImport");
 const app = express();
 require("dotenv").config();
 let config = JSON.parse(fs.readFileSync("config.json", "utf8"));
@@ -82,22 +83,45 @@ app.get("/quit", async (request, response) => {
 });
 
 app.get("/update", async (request, response) => {
-    if (updateInProgress) {
-        return response.status(409).json({ message: "An update is already running" });
+    if (updateInProgress || activityImporter.isRunning()) {
+        return response.status(409).json({ message: "A sync or activity import is already running" });
     }
     updateInProgress = true;
     syncRequestsRemaining = 50;
     syncProgress = { phase: "listing", page: 1, completed: 0, total: 0 };
     try {
-        const result = await runStravaSync({ store: syncStore, stravaGet,
-            onProgress: progress => { syncProgress = progress; } });
-        response.json({ ...result, requests: 50 - syncRequestsRemaining });
-    } catch (error) {
-        response.status(error.status || 500).json({ message: error.message, errors: error.details || [],
-            resume: error.resume, addedActivities: error.addedActivities || 0 });
+        let result, syncError;
+        try {
+            result = await runStravaSync({ store: syncStore, stravaGet,
+                onProgress: progress => { syncProgress = progress; } });
+        } catch (error) {
+            syncError = error;
+        }
+        syncProgress = { phase: "importing" };
+        let activityImport;
+        try { activityImport = await activityImporter.run(); }
+        catch (error) {
+            console.error("Activity import failed:", error.message);
+            activityImport = { phase: "failed", message: "Activity import failed. Downloads are saved; retry the import." };
+        }
+        if (syncError) {
+            response.status(syncError.status || 500).json({ message: syncError.message, errors: syncError.details || [],
+                resume: syncError.resume, addedActivities: syncError.addedActivities || 0, activityImport });
+        } else response.json({ ...result, requests: 50 - syncRequestsRemaining, activityImport });
     } finally {
         updateInProgress = false;
         syncProgress = null;
+    }
+});
+
+app.post("/import-activities", async (request, response) => {
+    if (updateInProgress || activityImporter.isRunning()) {
+        return response.status(409).json({ activityImport: { phase: "running" }, message: "A sync or activity import is already running" });
+    }
+    try { response.json({ activityImport: await activityImporter.run() }); }
+    catch (error) {
+        console.error("Activity import retry failed:", error.message);
+        response.status(503).json({ activityImport: { phase: "failed", message: "Activity import failed. Downloads are saved; retry the import." } });
     }
 });
 
@@ -107,7 +131,7 @@ app.get("/sync-status", async (request, response) => {
         const checkpoint = await syncStore.loadSyncCheckpoint();
         if (checkpoint) validateCheckpoint(checkpoint);
         response.json({ ...await syncStore.readSyncStatus(), inProgress: updateInProgress, progress: syncProgress,
-            pendingSync: pendingStatus(checkpoint) });
+            pendingSync: pendingStatus(checkpoint), activityImport: await activityImporter.status() });
     } catch (error) {
         response.status(500).json({ message: "Could not read sync history", inProgress: updateInProgress, progress: syncProgress });
     }

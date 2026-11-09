@@ -99,6 +99,7 @@ function serverHarness(readAnalysis, options = {}) {
     const express = () => app;
     express.static = express.json = () => () => {};
     let writes = 0;
+    let imports = 0;
     let checkpoint = null;
     let savedActivities = [race];
     const receipts = new Map();
@@ -120,12 +121,17 @@ function serverHarness(readAnalysis, options = {}) {
             saveSyncReceipt: async (runId, activity) => { receipts.set(activity.id, activity); },
         },
         "./server/stravaSync": require("../server/stravaSync"),
+        "./server/activityImport": {
+            isRunning: () => false,
+            status: async () => ({ phase: "current", imported_activities: 1 }),
+            run: async () => { imports++; return options.importActivities ? options.importActivities() : { phase: "current", imported_activities: 1, added_activities: 0 }; },
+        },
     };
     vm.runInNewContext(fs.readFileSync(require.resolve("../index.js"), "utf8"), {
         require: name => dependencies[name], process: { env: {} }, console: { log() {}, error() {} },
     });
     const response = { code: 200, set() { return this; }, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
-    return { routes, response, writes: () => writes };
+    return { routes, response, writes: () => writes, imports: () => imports };
 }
 
 test("getData supplies ID-linked data without positional analysis or weather arrays", async () => {
@@ -153,6 +159,7 @@ test("legacy analysis write endpoint cannot modify files", async () => {
     await h.routes["/updateRaceAnalysis"]({ body: { data: [recovered.payload] } }, h.response);
     assert.equal(h.response.code, 409);
     assert.equal(h.writes(), 0);
+    assert.equal(h.imports(), 0);
 });
 
 test("retired coordinate and positional repair routes cannot fetch or modify data", async () => {
@@ -205,6 +212,8 @@ test("partial rate-limited sync saves valid progress and never records a success
     await h.routes["/update"]({}, h.response);
     assert.equal(h.response.code, 429);
     assert.equal(successes, 0);
+    assert.equal(h.imports(), 1);
+    assert.equal(h.response.body.activityImport.phase, "current");
     assert.equal(saved.length, 1);
     assert.deepEqual(Array.from(saved[0], a => a.id), [22, 11]);
     await h.routes["/sync-status"]({}, h.response);
@@ -221,4 +230,26 @@ test("completed sync records successful time, including an already up-to-date re
     assert.equal(recorded.addedActivities, 0);
     assert.equal(h.response.body.lastSuccessfulSync, "2026-11-08T20:00:00Z");
     assert.equal(h.writes(), 0);
+});
+
+test("completed Strava sync and failed import are reported separately", async () => {
+    const h = serverHarness(async () => ({}), {
+        fetch: async () => ({ ok: true, status: 200, json: async () => [{ id: 11 }] }),
+        recordSyncSuccess: async () => ({ lastSuccessfulSync: "2026-11-09T12:00:00Z" }),
+        importActivities: async () => { throw new Error("SQLite locked"); },
+    });
+    await h.routes["/update"]({}, h.response);
+    assert.equal(h.response.code, 200);
+    assert.equal(h.response.body.lastSuccessfulSync, "2026-11-09T12:00:00Z");
+    assert.equal(h.response.body.activityImport.phase, "failed");
+    assert.equal(h.response.body.pending, false);
+});
+
+test("independent import retry never calls Strava or rewrites the activity JSON", async () => {
+    const h = serverHarness(async () => ({}));
+    await h.routes["/import-activities"]({}, h.response);
+    assert.equal(h.response.code, 200);
+    assert.equal(h.imports(), 1);
+    assert.equal(h.writes(), 0);
+    assert.equal(h.response.body.activityImport.phase, "current");
 });

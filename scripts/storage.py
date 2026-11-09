@@ -36,10 +36,15 @@ def require_schema(connection):
         raise ValueError(f"Unsupported database version {version}; expected {SCHEMA_VERSION}. No automatic upgrade attempted.")
 
 
-def load_sources(source_directory):
+def load_sources(source_directory, activities_only=False):
     sources = {}
     parsed = {}
     for name in SOURCE_NAMES:
+        if activities_only and name != "strava-data.json":
+            optional = source_directory / name
+            if optional.exists():
+                sources[name] = optional.read_bytes()
+            continue
         raw = (source_directory / name).read_bytes()
         value = json.loads(raw)
         if not isinstance(value, list):
@@ -68,12 +73,12 @@ def load_sources(source_directory):
     return sources, rows
 
 
-def import_data(source_directory, database, archive_directory):
+def import_data(source_directory, database, archive_directory, activities_only=False):
     source_directory = Path(source_directory).resolve()
     database = Path(database).resolve()
     archive_directory = Path(archive_directory).resolve()
     # Validate everything before creating or changing the database.
-    sources, rows = load_sources(source_directory)
+    sources, rows = load_sources(source_directory, activities_only)
     if database.exists():
         with read_only(database) as existing:
             require_schema(existing)
@@ -84,6 +89,7 @@ def import_data(source_directory, database, archive_directory):
         "created_at": timestamp,
         "source_directory": str(source_directory),
         "activity_count": len(rows),
+        "import_kind": "activities-only" if activities_only else "legacy-snapshot",
         "sources": {name: {"sha256": sha256(raw), "byte_count": len(raw)} for name, raw in sources.items()},
     }
     for name, raw in sources.items():
@@ -149,6 +155,49 @@ def inspect_database(database):
             snapshots.append({"import_id": row["import_id"], "filename": row["filename"], "hash_matches": valid})
         return {"counts": counts, "integrity": integrity, "foreign_key_errors": foreign_keys,
                 "snapshots": snapshots, "ok": integrity == ["ok"] and not foreign_keys and all(s["hash_matches"] for s in snapshots)}
+
+
+def activity_import_status(source_directory, database):
+    source_directory = Path(source_directory).resolve()
+    database = Path(database).resolve()
+    digest = sha256((source_directory / "strava-data.json").read_bytes())
+    if not database.exists():
+        return {"phase": "pending", "source_sha256": digest, "import_id": None, "imported_activities": 0}
+    with read_only(database) as connection:
+        require_schema(connection)
+        row = connection.execute("""SELECT r.id,r.created_at,r.activity_count,s.sha256 FROM import_runs r
+            JOIN import_sources s ON s.import_id=r.id AND s.filename='strava-data.json'
+            ORDER BY r.id DESC LIMIT 1""").fetchone()
+    return {"phase": "current" if row and row["sha256"] == digest else "pending", "source_sha256": digest,
+            "import_id": row["id"] if row else None, "lastImportedAt": row["created_at"] if row else None,
+            "imported_activities": row["activity_count"] if row else 0}
+
+
+def sync_import(source_directory, database, archive_directory):
+    status = activity_import_status(source_directory, database)
+    if status["phase"] == "current":
+        return {**status, "added_activities": 0, "added_versions": 0, "skipped": True}
+    # Reuse the existing validated, transactional importer and exact-byte snapshots.
+    before_activities = before_versions = 0
+    if Path(database).exists():
+        with read_only(database) as connection:
+            before_activities = connection.execute("SELECT COUNT(*) FROM activities").fetchone()[0]
+            before_versions = connection.execute("SELECT COUNT(*) FROM activity_versions").fetchone()[0]
+            incoming = json.loads((Path(source_directory) / "strava-data.json").read_bytes())
+            if not isinstance(incoming, list):
+                raise ValueError("Activity source must contain an array")
+            for activity in incoming:
+                if not isinstance(activity, dict) or activity.get("resource_state") != 2:
+                    continue
+                previous = connection.execute("SELECT payload_json FROM current_activities WHERE activity_id=?", (activity.get("id"),)).fetchone()
+                if previous and json.loads(previous[0]).get("resource_state") == 3:
+                    raise ValueError(f"Refusing to downgrade detailed activity {activity.get('id')} to a summary; full version retained")
+    result = import_data(source_directory, database, archive_directory, activities_only=True)
+    with read_only(database) as connection:
+        added_activities = connection.execute("SELECT COUNT(*) FROM activities").fetchone()[0] - before_activities
+        added_versions = connection.execute("SELECT COUNT(*) FROM activity_versions").fetchone()[0] - before_versions
+    return {**result, **activity_import_status(source_directory, database), "skipped": False,
+            "added_activities": added_activities, "added_versions": added_versions}
 
 
 def history(database, activity_id):
@@ -241,6 +290,11 @@ def main():
     importer = commands.add_parser("import", help="Snapshot originals and import activities; never delete records")
     importer.add_argument("--source-directory", type=Path, default=ROOT)
     importer.add_argument("--archive-directory", type=Path, default=ROOT / "data" / "archive")
+    auto_importer = commands.add_parser("sync-import", help="Import saved activities only if the source changed; no network")
+    auto_importer.add_argument("--source-directory", type=Path, default=ROOT)
+    auto_importer.add_argument("--archive-directory", type=Path, default=ROOT / "data" / "archive")
+    import_reader = commands.add_parser("import-status", help="Read-only source/import freshness status")
+    import_reader.add_argument("--source-directory", type=Path, default=ROOT)
     commands.add_parser("inspect", help="Read-only integrity, count and archive hash checks")
     historian = commands.add_parser("history", help="Read-only activity versions and import provenance")
     historian.add_argument("activity_id", type=int)
@@ -277,6 +331,10 @@ def main():
     try:
         if args.command == "import":
             result = import_data(args.source_directory, args.database, args.archive_directory)
+        elif args.command == "sync-import":
+            result = sync_import(args.source_directory, args.database, args.archive_directory)
+        elif args.command == "import-status":
+            result = activity_import_status(args.source_directory, args.database)
         elif args.command == "inspect":
             result = inspect_database(args.database)
         elif args.command == "history":
