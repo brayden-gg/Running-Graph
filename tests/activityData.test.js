@@ -4,7 +4,7 @@ const fs = require("fs");
 const vm = require("vm");
 const { prepareActivityData } = require("../public/activityData");
 
-const race = { id: 11, type: "Run", workout_type: 1 };
+const race = { id: 11, type: "Run", workout_type: 1, start_date: new Date(100000).toISOString() };
 const recovered = { activity_id: 11, status: "unverified", payload: { equivalent_times: { "1 mile": 300 } } };
 const weatherRecord = { activity_id: 11, status: "available", provider: "open-meteo-era5", payload: {
     time: 1593745200, temperature: 74.3, apparentTemperature: 77.7, humidity: 0.82, windSpeed: 9,
@@ -99,6 +99,9 @@ function serverHarness(readAnalysis, options = {}) {
     const express = () => app;
     express.static = express.json = () => () => {};
     let writes = 0;
+    let checkpoint = null;
+    let savedActivities = [race];
+    const receipts = new Map();
     const fakeFs = { readFileSync: () => "{}", promises: {
         readFile: async name => JSON.stringify(name === "strava-data.json" ? [race] : []),
         writeFile: async () => { writes++; },
@@ -106,7 +109,17 @@ function serverHarness(readAnalysis, options = {}) {
     const dependencies = {
         express, fs: fakeFs, "node-fetch": options.fetch || (() => { throw new Error("Unexpected network request"); }),
         dotenv: { config() {} }, "./server/analysisStore": { readAnalysis, previewAnalysis: options.previewAnalysis },
-        "./server/syncStatus": { readSyncStatus: async () => ({ lastSuccessfulSync: null }), recordSyncSuccess: options.recordSyncSuccess || (async () => ({})), saveSyncedActivities: options.saveSyncedActivities || (async () => { writes++; }) },
+        "./server/syncStatus": {
+            readSyncStatus: async () => ({ lastSuccessfulSync: null }),
+            recordSyncSuccess: options.recordSyncSuccess || (async () => ({})),
+            saveSyncedActivities: options.saveSyncedActivities || (async activities => { savedActivities = activities; writes++; }),
+            readActivities: async () => savedActivities,
+            loadSyncCheckpoint: async () => checkpoint,
+            saveSyncCheckpoint: async state => (checkpoint = { ...state, revision: state.revision + 1 }),
+            readSyncReceipt: async (runId, id) => receipts.get(id) || null,
+            saveSyncReceipt: async (runId, activity) => { receipts.set(activity.id, activity); },
+        },
+        "./server/stravaSync": require("../server/stravaSync"),
     };
     vm.runInNewContext(fs.readFileSync(require.resolve("../index.js"), "utf8"), {
         require: name => dependencies[name], process: { env: {} }, console: { log() {}, error() {} },
@@ -180,8 +193,8 @@ test("partial rate-limited sync saves valid progress and never records a success
     let successes = 0;
     const saved = [];
     const replies = [
-        { status: 200, body: [{ id: 33 }, { id: 22 }, { id: 11 }] },
-        { status: 200, body: { id: 22 } },
+        { status: 200, body: [{ id: 33, start_date: new Date(300000).toISOString() }, { id: 22, start_date: new Date(200000).toISOString() }, { id: 11 }] },
+        { status: 200, body: { id: 22, start_date: new Date(200000).toISOString() } },
         { status: 429, body: { message: "Rate Limit Exceeded", errors: [{ field: "overall rate limit" }] } },
     ];
     const h = serverHarness(async () => ({}), {

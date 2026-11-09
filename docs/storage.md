@@ -200,10 +200,11 @@ in the URL using `history.replaceState`, so bookmarked views still work. Invalid
 regular expressions show an error while retaining the previous chart. Each axis
 keeps independent distance options instead of mutating shared metric definitions.
 
-**Sync Strava** explicitly invokes the existing update endpoint. The button is
-disabled while syncing; the server also rejects overlapping updates. Local status
-polls show listing/download progress. A successful sync reloads cached data and
-records its completion time in a new `data/sync-history/UUID.json` file. This time
+**Sync Strava** explicitly invokes the update endpoint in bounded, resumable
+batches. The button becomes **Resume Sync** when work remains and is disabled
+while syncing; the server also rejects overlapping updates. Local status polls
+show listing/download progress. A fully completed sync reloads cached data and
+records its completion time in a new `data/sync-history/RUN-ID.json` file. This time
 survives a server restart. Existing datasets do not acquire a fabricated previous
 sync time: the page reports no recorded successful sync until one completes.
 
@@ -223,3 +224,7 @@ Strava sync still updates JSON activities only. New activities need an explicit
 SQLite import, weather retrieval and local analysis batch. These commands remain
 separate from Sync. Backend generation is now resumable by activity ID; see
 [analysis.md](analysis.md) for input review, source pinning and recovery commands.
+
+Strava discovery and downloads also persist their checkpoints across rate-limit
+windows and server restarts. See [sync.md](sync.md) for request bounds, timestamp
+handling, receipt replay, file integrity and recovery details.

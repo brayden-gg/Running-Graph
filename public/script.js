@@ -107,7 +107,7 @@ const sync = createSyncController({
     fetch: (...args) => fetch(...args), loadData: loadSavedData,
     onState(state) {
         syncButton.disabled = !savedDataLoaded || state.busy;
-        syncButton.textContent = state.busy ? "Syncing…" : "Sync Strava";
+        syncButton.textContent = state.busy ? "Syncing…" : state.pendingSync ? "Resume Sync" : "Sync Strava";
         connectButton.hidden = !state.connectionRequired;
         document.getElementById("sync-status").textContent = state.message;
         document.getElementById("last-sync").textContent = state.lastSuccessfulSync

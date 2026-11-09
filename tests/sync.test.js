@@ -102,3 +102,43 @@ test("activity sync snapshots preserve the exact previous source bytes", async t
     assert.equal(await fs.readFile(path.join(directory, names[0]), "utf8"), source);
     assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, "strava-data.json"))), [{ id: 22 }, { id: 11 }]);
 });
+
+test("a bounded batch exposes Resume Sync and keeps the previous successful time", async () => {
+    const completedAt = "2026-11-08T20:00:00Z";
+    const c = controller(async url => url === "/sync-status"
+        ? response(200, { lastSuccessfulSync: completedAt, pendingSync: { phase: "listing", discovered: 200 } })
+        : response(200, { pending: true, addedActivities: 0, lastSuccessfulSync: completedAt, resume: { phase: "listing", discovered: 400 } }));
+    await c.sync.refreshStatus();
+    assert.equal(c.states.at(-1).pendingSync.discovered, 200);
+    await c.sync.run();
+    assert.equal(c.states.at(-1).pendingSync.discovered, 400);
+    assert.equal(c.states.at(-1).lastSuccessfulSync, completedAt);
+    assert.equal(c.states.at(-1).busy, false);
+    assert.match(c.states.at(-1).message, /Resume Sync/);
+});
+
+test("completion clears resume state and 429 retains it with a known reset time", async () => {
+    const c = controller(async () => response(429, { resume: {
+        phase: "listing", discovered: 200, retryAt: "2026-11-10T00:00:00Z",
+    } }));
+    await c.sync.run();
+    assert.equal(c.states.at(-1).pendingSync.discovered, 200);
+    assert.match(c.states.at(-1).message, /Resume after/);
+    assert.equal(c.states.at(-1).connectionRequired, false);
+});
+
+test("a late status poll cannot restore stale Resume state after completion", async () => {
+    let finishUpdate, finishStatus;
+    const c = controller(async url => new Promise(resolve => {
+        if (url === "/update") finishUpdate = resolve;
+        else finishStatus = resolve;
+    }));
+    const running = c.sync.run();
+    const polling = [...c.timers][0]();
+    finishUpdate(response(200, { pending: false, addedActivities: 1, lastSuccessfulSync: "2026-11-09T12:00:00Z" }));
+    await running;
+    finishStatus(response(200, { pendingSync: { phase: "listing" }, lastSuccessfulSync: null }));
+    await polling;
+    assert.equal(c.states.at(-1).pendingSync, null);
+    assert.equal(c.states.at(-1).lastSuccessfulSync, "2026-11-09T12:00:00Z");
+});

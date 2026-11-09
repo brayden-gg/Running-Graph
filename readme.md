@@ -10,6 +10,9 @@ Activities still sync to JSON; weather and recovered race analysis are read from
 SQLite by activity ID. Chart controls work locally; use **Sync Strava** to fetch
 new activities. See [storage commands, provenance, and recovery](./docs/storage.md).
 
+Large Strava updates save their progress; use **Resume Sync** to continue across
+batches or rate-limit windows. See [sync and recovery details](./docs/sync.md).
+
 ### Feature Ideas:
 
 -   [x] Improve file structure
