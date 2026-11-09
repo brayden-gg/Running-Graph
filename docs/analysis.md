@@ -2,11 +2,13 @@
 
 Race calculations run locally, keyed by activity ID, independently of any open
 browser tab. Only imported `Run` activities with `workout_type = 1` are eligible.
-There is no automatic analysis generation on page load or Strava sync.
+Analysis runs automatically after imported activities finish weather processing;
+page loads and status checks never start jobs. See [analysis automation](analysis-automation.md).
 
 ## Commands
 
 ```sh
+python3 scripts/storage.py analysis-status
 python3 scripts/storage.py analysis-backfill --dry-run
 python3 scripts/storage.py analysis-backfill --limit 10
 python3 scripts/storage.py analysis-history 8903630679
@@ -66,10 +68,13 @@ compatibility check, not proof of physiological accuracy.
   generation provenance also records calculator inputs and their code hashes.
   Inferred event distance, description-derived time and elevation assumptions
   still need human review; generated rows remain `unverified` estimates.
-- Missing or zero recorded distance blocks generation rather than allowing the
-  old predictor to infer an 8 km race from a zero-length activity. The two blocked
-  IDs are **6966759268** and **6966768300**. Their previous records remain in
-  history but are withheld from frontend plots.
+- Zero-distance manual races use title matches from `commonEvents`. A unique
+  highest match supplies the event distance; absent or tied matches leave analysis
+  missing. Positive recorded distances retain the existing predictor behavior.
+  Inferred distances are marked `text_prediction` in provenance. Legacy results
+  produced by the zero-distance division bug remain archived and are withheld.
+  The two Merrimack activities were refreshed from Strava after their correction
+  to 1609.4 m and 400 m; both now have current analysis.
 - Temperature adjustments use the linked Open-Meteo apparent temperature and
   record the exact weather row ID. If weather is unavailable, temperature fields
   remain missing; base and hill-adjusted estimates can still be produced.

@@ -69,3 +69,18 @@ test("real worker handles a missing-location activity without any provider reque
     const requests = await fs.readdir(path.join(root, "data/weather-fetches"));
     for (const directory of requests) assert(!(await fs.readdir(path.join(root, "data/weather-fetches", directory))).includes("response.json"));
 });
+
+test("only fully completed weather hands off analysis and downstream failure stays separate", async () => {
+    for (const result of [{ remaining: 1 }, { remaining: 0, interrupted: true }, { remaining: 0 }]) {
+        let handoffs = 0;
+        const worker = createWeatherProcessor("/tmp/fixture", async (program, args) => ({ stdout: JSON.stringify(
+            args.includes("weather-status") ? { phase: "pending", pending: 1 } : result) }));
+        worker.onComplete(async () => { handoffs++; throw new Error("downstream unavailable"); });
+        await worker.status();
+        assert.equal(handoffs, 0);
+        await worker.start();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(handoffs, result.remaining === 0 && !result.interrupted ? 1 : 0);
+        if (!result.interrupted) assert.equal((await worker.status()).phase, "pending");
+    }
+});

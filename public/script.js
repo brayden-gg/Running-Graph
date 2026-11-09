@@ -80,7 +80,7 @@ function showDataStatus(extra = "") {
     const parts = [info.warning];
     if (info.unverified) parts.push(`${info.unverified} race analyses are estimates with inferred inputs; ${info.generated || 0} calculated locally.`);
     if (info.stale) parts.push(`${info.stale} analyses withheld because their activity data changed.`);
-    if (info.invalidInputs) parts.push(`${info.invalidInputs} analyses withheld: recorded race distance needs correction.`);
+    if (info.invalidInputs) parts.push(`${info.invalidInputs} analyses withheld: race distance could not be inferred from the title.`);
     const missing = data?.strava.filter(run => run.type === "Run" && run.workout_type === 1 && !run.race_analysis).length;
     if (missing) parts.push(`${missing} races have no linked analysis.`);
     const weather = data?.weatherInfo || {};
@@ -103,12 +103,13 @@ async function loadSavedData() {
 const syncButton = document.getElementById("sync-button");
 const connectButton = document.getElementById("connect-button");
 const importButton = document.getElementById("import-button");
+const analysisButton = document.getElementById("analysis-button");
 const weatherButton = document.getElementById("weather-button");
 let savedDataLoaded = false;
 const sync = createSyncController({
     fetch: (...args) => fetch(...args), loadData: loadSavedData,
     onState(state) {
-        const weatherRunning = state.weatherStarting || state.weatherStatus?.phase === "running";
+        const weatherRunning = state.weatherStarting || state.weatherStatus?.phase === "running" || state.analysisStarting || state.analysisStatus?.phase === "running";
         syncButton.disabled = !savedDataLoaded || state.busy || state.importBusy || weatherRunning;
         syncButton.textContent = state.busy ? "Syncing…" : state.pendingSync ? "Resume Sync" : "Sync Strava";
         connectButton.hidden = !state.connectionRequired;
@@ -130,6 +131,17 @@ const sync = createSyncController({
             : weather.phase === "pending" ? ` Weather: ${weather.pending} activities pending.`
             : weather.phase === "waiting_import" ? " Weather: waiting for activity import."
             : " Weather processing stopped; completed results are saved. Retry when ready.";
+        const analysis = state.analysisStatus;
+        analysisButton.hidden = !analysis || !["pending", "failed"].includes(analysis.phase);
+        analysisButton.disabled = state.busy || state.importBusy || weatherRunning || activityImport?.phase !== "current" || weather?.phase !== "current";
+        analysisButton.textContent = analysis?.phase === "failed" ? "Retry Analysis" : "Resume Analysis";
+        document.getElementById("analysis-job-status").textContent = !analysis ? "" : analysis.phase === "running"
+            ? " Analysis: calculating saved races…"
+            : ["current", "blocked", "pending"].includes(analysis.phase)
+                ? ` Analysis for saved races: ${analysis.cached || 0} calculated, ${analysis.pending || 0} pending, ${analysis.blocked?.length || 0} need input review.`
+            : analysis.phase === "waiting_weather" ? " Analysis: waiting for weather processing."
+            : analysis.phase === "source_missing" ? " Analysis: pinned calculator source is missing or modified; see docs/analysis.md."
+            : " Analysis processing stopped; completed results are saved. Retry when ready.";
         document.getElementById("sync-status").textContent = state.message;
         document.getElementById("last-sync").textContent = state.lastSuccessfulSync
             ? ` Last successful sync: ${new Date(state.lastSuccessfulSync).toLocaleString()}` : " No successful sync recorded yet.";
@@ -137,6 +149,7 @@ const sync = createSyncController({
 });
 syncButton.addEventListener("click", () => sync.run());
 importButton.addEventListener("click", () => sync.runImport());
+analysisButton.addEventListener("click", () => sync.runAnalysis());
 weatherButton.addEventListener("click", () => sync.runWeather());
 connectButton.addEventListener("click", async () => {
     try {
@@ -543,6 +556,14 @@ function toggleAnalysis() {
 function predictDistance(run) {
     // use run distance + title to predict race distance
     let nameMatches = commonEvents.map(event => event.names.filter(name => new RegExp(name, "i").exec(run.name)));
+    if (run.distance === 0) {
+        // Manual entries have no GPS distance: use title matches alone.
+        // An absent or tied match supplies no race distance.
+        const scores = nameMatches.map(matches => matches.length);
+        const best = Math.max(...scores);
+        const candidates = commonEvents.filter((event, i) => scores[i] === best);
+        return best > 0 && candidates.length === 1 ? candidates[0].distance : undefined;
+    }
     let distanceError = commonEvents.map(event => Math.abs(event.distance - run.distance) / run.distance);
 
     const smallTolorance = 0.035;

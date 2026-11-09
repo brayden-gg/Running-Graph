@@ -223,7 +223,7 @@ Strava data were changed during step 7 verification; API behavior was mocked.
 Strava sync updates JSON activities and then attempts local SQLite import. Import
 can be retried independently without making more Strava requests; see
 [activity-import.md](activity-import.md). Weather now runs in bounded background
-batches after import. Local analysis remains an explicit command. Backend
+batches after import. Local analysis follows completed weather, with a separate continuation button. Backend
 generation is resumable by activity ID; see
 [analysis.md](analysis.md) for input review, source pinning and recovery commands.
 
@@ -238,4 +238,4 @@ A successful activity import now starts a bounded background weather batch.
 Weather progress and failures are independent of Strava/import, with Resume/Retry
 Weather controls. See [weather-automation.md](weather-automation.md). This does
 not change the current JSON-to-SQLite activity workflow; SQLite-primary storage
-remains deferred. Analysis automation is next.
+remains deferred. Analysis now follows weather; see [analysis-automation.md](analysis-automation.md).

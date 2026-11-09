@@ -19,8 +19,8 @@ The same handoff runs after **Retry Activity Import** succeeds. A failed import
 leaves weather waiting; a failed/rate-limited Strava batch can still process
 weather for full activities that were successfully saved and imported.
 
-Only weather processing is automated here. Race-analysis generation remains the
-next separate stage. Opening the page or polling status never starts provider
+The final successful weather batch now starts local race analysis; see
+[analysis-automation.md](analysis-automation.md). Opening the page or polling status never starts provider
 requests. A worker already started continues if the browser tab is closed.
 
 ## Privacy, errors, and preservation

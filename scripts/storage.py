@@ -249,10 +249,15 @@ def frontend_analysis(database, activities_file):
             activity = current.get(row["activity_id"])
             if not activity or activity.get("type") != "Run" or activity.get("workout_type") != 1:
                 continue
-            if not isinstance(activity.get("distance"), (int, float)) or activity["distance"] <= 0:
+            provenance = json.loads(row["provenance_json"])
+            distance = activity.get("distance")
+            predicted_distance = provenance.get("input", {}).get("distance")
+            text_distance = (distance == 0 and provenance.get("generation_key") and
+                             provenance.get("distance_source") == "text_prediction" and
+                             type(predicted_distance) in (int, float) and 0 < predicted_distance < float("inf"))
+            if type(distance) not in (int, float) or distance < 0 or (distance == 0 and not text_distance):
                 invalid_inputs += 1
                 continue
-            provenance = json.loads(row["provenance_json"])
             if provenance.get("activity_payload_sha256") != sha256(canonical_json(activity).encode("utf8")):
                 stale += 1
                 continue
@@ -323,6 +328,7 @@ def main():
     generator = commands.add_parser("analysis-backfill", help="Resume local race analysis; no activity data leaves this computer")
     generator.add_argument("--limit", type=int, default=10)
     generator.add_argument("--dry-run", action="store_true")
+    commands.add_parser("analysis-status", help="Read-only calculated, pending and blocked race-analysis counts")
     previewer = commands.add_parser("analysis-preview", help="Read-only local calculation for one race and hypothetical climbing")
     previewer.add_argument("activity_id", type=int)
     previewer.add_argument("--hills", type=float, default=68)
@@ -373,6 +379,9 @@ def main():
             from generate_analysis import generate
             result = generate(args.database, args.limit, args.dry_run,
                               progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
+        elif args.command == "analysis-status":
+            from generate_analysis import status
+            result = status(args.database)
         elif args.command == "analysis-preview":
             from generate_analysis import preview
             result = preview(args.database, args.activity_id, args.hills)

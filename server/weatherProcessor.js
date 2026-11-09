@@ -4,6 +4,7 @@ const path = require("path");
 
 function createWeatherProcessor(root, execute = promisify(execFile)) {
     const script = path.resolve(__dirname, "../scripts/storage.py");
+    let completed = async () => {};
     let job = null, starting = false, externalRunning = false, progress = null, lastError = null;
     async function persistedStatus() {
         try {
@@ -46,6 +47,10 @@ function createWeatherProcessor(root, execute = promisify(execFile)) {
             job = Promise.resolve(child).then(({ stdout }) => {
                 const result = JSON.parse(stdout);
                 if (result.stopped_on_error || result.interrupted) lastError = "Weather processing stopped. Completed results are saved; retry when ready.";
+                else if (result.remaining === 0) {
+                    // A downstream failure must not change successful weather coverage.
+                    Promise.resolve().then(() => completed()).catch(() => {});
+                }
             }).catch(error => {
                 lastError = "Weather processing failed. Completed results are saved; retry when ready.";
             }).finally(() => { job = null; externalRunning = false; });
@@ -57,7 +62,7 @@ function createWeatherProcessor(root, execute = promisify(execFile)) {
             starting = false;
         }
     }
-    return { start, status, isRunning: () => !!job || starting || externalRunning };
+    return { start, status, onComplete: callback => { completed = callback; }, isRunning: () => !!job || starting || externalRunning };
 }
 
 module.exports = { ...createWeatherProcessor(path.resolve(__dirname, "..")), createWeatherProcessor };

@@ -218,3 +218,38 @@ test("automatic weather polling continues after the Sync request finishes", asyn
     assert.equal(c.timers.size, 0);
     assert.equal(reloads, 2);
 });
+
+test("polling follows weather into analysis, blocks duplicate operations, and refreshes both completions", async () => {
+    let reloads = 0, phase = "weather";
+    const c = controller(async url => {
+        assert.equal(url, "/sync-status");
+        return response(200, { weatherStatus: { phase: phase === "weather" ? "running" : "current" },
+            analysisStatus: { phase: phase === "weather" ? "pending" : phase === "analysis" ? "running" : "blocked", blocked: [11] } });
+    }, async () => reloads++);
+    await c.sync.refreshStatus();
+    phase = "analysis";
+    await [...c.timers][0]();
+    assert.equal(c.timers.size, 1);
+    await c.sync.run();
+    await c.sync.runImport();
+    await c.sync.runWeather();
+    await c.sync.runAnalysis();
+    phase = "done";
+    await [...c.timers][0]();
+    assert.equal(c.timers.size, 0);
+    assert.equal(reloads, 2);
+    assert.equal(c.states.at(-1).analysisStatus.phase, "blocked");
+});
+
+test("analysis-only retry invokes only its local endpoint and retains other stage status", async () => {
+    const c = controller(async (url, options) => {
+        assert.equal(url, "/process-analysis");
+        assert.equal(options.method, "POST");
+        return response(202, { analysisStatus: { phase: "running" } });
+    });
+    await c.sync.runAnalysis();
+    assert.equal(c.states.at(-1).analysisStatus.phase, "running");
+    assert.equal(c.states.at(-1).analysisStarting, false);
+    assert.equal(c.states.at(-1).connectionRequired, false);
+    assert.equal(c.timers.size, 1);
+});

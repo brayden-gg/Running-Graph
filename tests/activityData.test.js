@@ -127,7 +127,12 @@ function serverHarness(readAnalysis, options = {}) {
             status: async () => ({ phase: "current", imported_activities: 1 }),
             run: async () => { imports++; return options.importActivities ? options.importActivities() : { phase: "current", imported_activities: 1, added_activities: 0 }; },
         },
+        "./server/analysisProcessor": {
+            isRunning: () => false, status: async () => ({ phase: "current", cached: 1, pending: 0, blocked: [] }),
+            start: options.analysisStart || (async () => ({ phase: "current", cached: 1, pending: 0, blocked: [] })),
+        },
         "./server/weatherProcessor": {
+            onComplete() {},
             isRunning: () => false, status: async () => ({ phase: "current", cached: { available: 1 } }),
             start: async settings => { weatherStarts++; return options.weatherStart ? options.weatherStart(settings) : { phase: "current", cached: { available: 1 } }; },
         },
@@ -280,4 +285,24 @@ test("weather-only continuation makes no Strava request or activity import", asy
     assert.equal(h.weatherStarts(), 1);
     assert.equal(h.imports(), 0);
     assert.equal(h.writes(), 0);
+});
+
+test("analysis follows a current weather cache and independent retry makes no import or Strava calls", async () => {
+    let starts = 0;
+    const h = serverHarness(async () => ({}), { analysisStart: async () => { starts++; return { phase: "running" }; } });
+    await h.routes["/import-activities"]({}, h.response);
+    assert.equal(starts, 1);
+    assert.equal(h.response.body.analysisStatus.phase, "running");
+    await h.routes["/process-analysis"]({}, h.response);
+    assert.equal(h.response.code, 202);
+    assert.equal(starts, 2);
+    assert.equal(h.imports(), 1);
+    assert.equal(h.writes(), 0);
+});
+
+test("unfinished weather prevents automatic analysis", async () => {
+    const h = serverHarness(async () => ({}), { weatherStart: async () => ({ phase: "running" }),
+        analysisStart: async () => { throw new Error("Must wait for weather"); } });
+    await h.routes["/import-activities"]({}, h.response);
+    assert.equal(h.response.body.analysisStatus.phase, "waiting_weather");
 });

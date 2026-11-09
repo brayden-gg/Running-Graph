@@ -1,6 +1,6 @@
 # Running Data Visualizer
 
-### Uses the Strava and Darksky APIs to plot various metrics
+### Plots Strava activities with historical Open-Meteo weather
 
 ![Example Graph](./Resources/Preview.png)
 
@@ -19,6 +19,9 @@ Strava. See [activity import details](./docs/activity-import.md).
 
 Successful imports start a bounded weather batch. **Resume Weather** continues
 pending work independently; see [weather automation](./docs/weather-automation.md).
+
+Once weather is complete, local race analysis runs automatically. **Resume Analysis**
+and **Retry Analysis** handle pending work independently; see [analysis automation](./docs/analysis-automation.md).
 
 ### Feature Ideas:
 

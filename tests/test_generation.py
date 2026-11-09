@@ -59,7 +59,7 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT status FROM race_analysis ORDER BY id").fetchall(), [("failed",), ("unverified",)])
 
     def test_zero_distance_is_blocked_and_dry_run_is_read_only(self):
-        self.activities = [{**self.activity, "distance": 0}]
+        self.activities = [{**self.activity, "distance": 0, "name": "Manual race"}]
         self.seed()
         before = self.database.read_bytes()
         plan = generation.generate(self.database, dry_run=True)
@@ -99,3 +99,70 @@ class GenerationTests(unittest.TestCase):
             row = connection.execute("SELECT activity_id,calculation_version,weather_id,created_at,payload_json,provenance_json FROM race_analysis").fetchone()
             connection.execute("INSERT INTO race_analysis(activity_id,calculation_version,weather_id,created_at,payload_json,provenance_json,status) VALUES(?,?,?,?,?,?,'failed')", row)
         self.assertIn("11", frontend_analysis(self.database, self.root / "strava-data.json")["analysisByActivityId"])
+
+    def test_workflow_hash_changes_reuse_legacy_cache_but_input_changes_do_not(self):
+        generation.generate(self.database, calculator=self.calculate)
+        with sqlite3.connect(self.database) as connection:
+            raw = connection.execute("SELECT provenance_json FROM race_analysis").fetchone()[0]
+            provenance = json.loads(raw)
+            provenance["generator_sha256"] = "old workflow implementation"
+            provenance["generation_key"] = "legacy identity hash"
+            connection.execute("UPDATE race_analysis SET provenance_json=?", (json.dumps(provenance),))
+        self.assertTrue(generation.analysis_plan(self.database)[0]["cached"])
+        with sqlite3.connect(self.database) as connection:
+            provenance["input"]["elevation_gain"] = 999
+            connection.execute("UPDATE race_analysis SET provenance_json=?", (json.dumps(provenance),))
+        self.assertFalse(generation.analysis_plan(self.database)[0]["cached"])
+
+    def test_status_is_read_only_reports_blocked_and_detects_worker_lock(self):
+        import fcntl
+        self.activities = [{**self.activity, "distance": 0, "name": "Manual race"}]
+        self.seed()
+        before = self.database.read_bytes()
+        status = generation.status(self.database)
+        self.assertEqual(status["phase"], "blocked")
+        self.assertEqual(status["pending"], 0)
+        self.assertEqual(len(status["blocked"]), 1)
+        self.assertEqual(self.database.read_bytes(), before)
+        lockfile = self.database.parent / "analysis-backfill.lock"
+        self.assertFalse(lockfile.exists())
+        with lockfile.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(generation.status(self.database)["phase"], "running")
+        self.assertEqual(generation.status(self.database)["phase"], "blocked")
+
+    def test_duplicate_writer_fails_before_calculating(self):
+        import fcntl
+        with (self.database.parent / "analysis-backfill.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(ValueError, "already running"):
+                generation.generate(self.database, calculator=lambda *_: self.fail("Duplicate calculation"))
+        self.assertEqual(inspect_database(self.database)["counts"]["race_analysis"], 0)
+
+    def test_zero_distance_race_uses_text_prediction_and_is_visible(self):
+        self.activities = [{**self.activity, "distance": 0, "name": "Merrimack Meet - Mile"}]
+        self.seed()
+        job = generation.analysis_plan(self.database)[0]
+        self.assertIsNone(job["blocked"])
+        self.assertEqual(job["input"]["distance"], 1609.34)
+        generation.generate(self.database, calculator=self.calculate)
+        self.assertIn("11", frontend_analysis(self.database, self.root / "strava-data.json")["analysisByActivityId"])
+
+    def test_ambiguous_zero_distance_title_has_no_analysis(self):
+        self.activities = [{**self.activity, "distance": 0, "name": "Invite"}]
+        self.seed()
+        self.assertTrue(generation.analysis_plan(self.database)[0]["blocked"])
+        self.assertEqual(generation.generate(self.database)["processed"], 0)
+
+    def test_zero_distance_relay_prediction_and_old_bug_results_are_withheld(self):
+        self.activities = [{**self.activity, "distance": 0, "name": "Merrimack Meet - 4x4 Split"}]
+        self.seed()
+        self.assertEqual(generation.analysis_plan(self.database)[0]["input"]["distance"], 400)
+        generation.generate(self.database, calculator=self.calculate)
+        with sqlite3.connect(self.database) as connection:
+            provenance = json.loads(connection.execute("SELECT provenance_json FROM race_analysis").fetchone()[0])
+            provenance.pop("distance_source")
+            connection.execute("UPDATE race_analysis SET provenance_json=?", (json.dumps(provenance),))
+        result = frontend_analysis(self.database, self.root / "strava-data.json")
+        self.assertEqual(result["analysisByActivityId"], {})
+        self.assertEqual(result["analysisInfo"]["invalidInputs"], 1)

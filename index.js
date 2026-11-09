@@ -7,6 +7,13 @@ const syncStore = require("./server/syncStatus");
 const { runStravaSync, pendingStatus, validateCheckpoint, rateLimitReset } = require("./server/stravaSync");
 const activityImporter = require("./server/activityImport");
 const weatherProcessor = require("./server/weatherProcessor");
+const analysisProcessor = require("./server/analysisProcessor");
+weatherProcessor.onComplete(async () => {
+    if ((await activityImporter.status()).phase === "current") await analysisProcessor.start({ automatic: true });
+});
+async function analysisAfterWeather(weatherStatus) {
+    return weatherStatus.phase === "current" ? analysisProcessor.start({ automatic: true }) : { phase: "waiting_weather" };
+}
 const app = express();
 require("dotenv").config();
 let config = JSON.parse(fs.readFileSync("config.json", "utf8"));
@@ -84,8 +91,8 @@ app.get("/quit", async (request, response) => {
 });
 
 app.get("/update", async (request, response) => {
-    if (updateInProgress || activityImporter.isRunning() || weatherProcessor.isRunning()) {
-        return response.status(409).json({ message: "Sync, activity import or weather processing is already running" });
+    if (updateInProgress || activityImporter.isRunning() || weatherProcessor.isRunning() || analysisProcessor.isRunning()) {
+        return response.status(409).json({ message: "Sync or saved-data processing is already running" });
     }
     updateInProgress = true;
     syncRequestsRemaining = 50;
@@ -107,10 +114,11 @@ app.get("/update", async (request, response) => {
         }
         const weatherStatus = activityImport.phase === "current"
             ? await weatherProcessor.start({ automatic: true }) : { phase: "waiting_import" };
+        const analysisStatus = await analysisAfterWeather(weatherStatus);
         if (syncError) {
             response.status(syncError.status || 500).json({ message: syncError.message, errors: syncError.details || [],
-                resume: syncError.resume, addedActivities: syncError.addedActivities || 0, activityImport, weatherStatus });
-        } else response.json({ ...result, requests: 50 - syncRequestsRemaining, activityImport, weatherStatus });
+                resume: syncError.resume, addedActivities: syncError.addedActivities || 0, activityImport, weatherStatus, analysisStatus });
+        } else response.json({ ...result, requests: 50 - syncRequestsRemaining, activityImport, weatherStatus, analysisStatus });
     } finally {
         updateInProgress = false;
         syncProgress = null;
@@ -118,13 +126,14 @@ app.get("/update", async (request, response) => {
 });
 
 app.post("/import-activities", async (request, response) => {
-    if (updateInProgress || activityImporter.isRunning() || weatherProcessor.isRunning()) {
-        return response.status(409).json({ activityImport: { phase: "running" }, message: "A sync or activity import is already running" });
+    if (updateInProgress || activityImporter.isRunning() || weatherProcessor.isRunning() || analysisProcessor.isRunning()) {
+        return response.status(409).json({ activityImport: { phase: "running" }, message: "Sync or saved-data processing is already running" });
     }
     try {
         const activityImport = await activityImporter.run();
-        response.json({ activityImport, weatherStatus: activityImport.phase === "current"
-            ? await weatherProcessor.start({ automatic: true }) : { phase: "waiting_import" } });
+        const weatherStatus = activityImport.phase === "current"
+            ? await weatherProcessor.start({ automatic: true }) : { phase: "waiting_import" };
+        response.json({ activityImport, weatherStatus, analysisStatus: await analysisAfterWeather(weatherStatus) });
     }
     catch (error) {
         console.error("Activity import retry failed:", error.message);
@@ -133,15 +142,26 @@ app.post("/import-activities", async (request, response) => {
 });
 
 app.post("/process-weather", async (request, response) => {
-    if (updateInProgress || activityImporter.isRunning()) {
-        return response.status(409).json({ message: "Wait for sync and activity import to finish" });
+    if (updateInProgress || activityImporter.isRunning() || analysisProcessor.isRunning()) {
+        return response.status(409).json({ message: "Wait for sync, activity import and analysis to finish" });
     }
     const imported = await activityImporter.status();
     if (imported.phase !== "current") {
         return response.status(409).json({ message: "Import saved activities before processing weather", weatherStatus: { phase: "waiting_import" } });
     }
     const weatherStatus = await weatherProcessor.start();
-    response.status(weatherStatus.phase === "running" ? 202 : weatherStatus.phase === "failed" ? 503 : 200).json({ weatherStatus });
+    response.status(weatherStatus.phase === "running" ? 202 : weatherStatus.phase === "failed" ? 503 : 200).json({ weatherStatus, analysisStatus: await analysisAfterWeather(weatherStatus) });
+});
+
+app.post("/process-analysis", async (request, response) => {
+    if (updateInProgress || activityImporter.isRunning() || weatherProcessor.isRunning()) {
+        return response.status(409).json({ message: "Wait for sync, import and weather processing to finish" });
+    }
+    if ((await activityImporter.status()).phase !== "current" || (await weatherProcessor.status()).phase !== "current") {
+        return response.status(409).json({ message: "Finish activity import and weather before calculating analysis" });
+    }
+    const analysisStatus = await analysisProcessor.start();
+    response.status(analysisStatus.phase === "running" ? 202 : ["failed", "source_missing"].includes(analysisStatus.phase) ? 503 : 200).json({ analysisStatus });
 });
 
 app.get("/sync-status", async (request, response) => {
@@ -150,7 +170,7 @@ app.get("/sync-status", async (request, response) => {
         const checkpoint = await syncStore.loadSyncCheckpoint();
         if (checkpoint) validateCheckpoint(checkpoint);
         response.json({ ...await syncStore.readSyncStatus(), inProgress: updateInProgress, progress: syncProgress,
-            pendingSync: pendingStatus(checkpoint), activityImport: await activityImporter.status(), weatherStatus: await weatherProcessor.status() });
+            pendingSync: pendingStatus(checkpoint), activityImport: await activityImporter.status(), weatherStatus: await weatherProcessor.status(), analysisStatus: await analysisProcessor.status() });
     } catch (error) {
         response.status(500).json({ message: "Could not read sync history", inProgress: updateInProgress, progress: syncProgress });
     }
