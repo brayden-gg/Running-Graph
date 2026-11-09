@@ -16,7 +16,8 @@ vm.runInContext(sources[0] + "\n" + sources[1] + "\n" + predictionSource + `
         id: activity.id,
         name: activity.name,
         distance: predictDistance(activity),
-        elapsed_time: predictTime(activity)
+        elapsed_time: predictTime(activity),
+        calculator_time: String(predictTime(activity))
     });
 `, context);
 const activities = JSON.parse(fs.readFileSync(0, "utf8"));

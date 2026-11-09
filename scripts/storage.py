@@ -190,14 +190,18 @@ def frontend_analysis(database, activities_file):
     current = {activity["id"]: activity for activity in activities if isinstance(activity, dict) and activity.get("id")}
     result = {}
     stale = 0
+    invalid_inputs = 0
     with read_only(database) as connection:
         require_schema(connection)
         rows = connection.execute("""SELECT * FROM race_analysis r
-            WHERE r.id=(SELECT MAX(other.id) FROM race_analysis other WHERE other.activity_id=r.activity_id)
+            WHERE r.id=(SELECT MAX(other.id) FROM race_analysis other WHERE other.activity_id=r.activity_id AND other.status != 'failed')
         """)
         for row in rows:
             activity = current.get(row["activity_id"])
             if not activity or activity.get("type") != "Run" or activity.get("workout_type") != 1:
+                continue
+            if not isinstance(activity.get("distance"), (int, float)) or activity["distance"] <= 0:
+                invalid_inputs += 1
                 continue
             provenance = json.loads(row["provenance_json"])
             if provenance.get("activity_payload_sha256") != sha256(canonical_json(activity).encode("utf8")):
@@ -205,11 +209,23 @@ def frontend_analysis(database, activities_file):
                 continue
             if row["status"] == "failed":
                 continue
+            if provenance.get("generation_key"):
+                from weather import cached_result, request_for, request_signature
+                _, unavailable = request_for(activity)
+                _, signature = request_signature(activity)
+                weather = cached_result(connection, activity["id"], signature, unavailable)
+                weather_id = weather["weather_id"] if weather and weather["status"] == "available" else None
+                if row["weather_id"] != weather_id:
+                    stale += 1
+                    continue
             result[str(row["activity_id"])] = {"activity_id": row["activity_id"], "status": row["status"],
+                                                "kind": "generated" if provenance.get("generation_key") else "recovered",
                                                 "payload": json.loads(row["payload_json"])}
     return {"analysisByActivityId": result, "analysisInfo": {
         "available": len(result), "unverified": sum(r["status"] == "unverified" for r in result.values()),
         "stale": stale,
+        "generated": sum(r["kind"] == "generated" for r in result.values()),
+        "invalidInputs": invalid_inputs,
     }}
 
 
@@ -246,6 +262,14 @@ def main():
     backfiller.add_argument("--limit", type=int, default=100, help="Maximum activities to process (default 100, max 4000)")
     backfiller.add_argument("--delay", type=float, default=1.0, help="Minimum seconds between request starts (at least 1)")
     backfiller.add_argument("--dry-run", action="store_true", help="Report coverage and pending work without changing anything")
+    source_installer = commands.add_parser("analysis-source", help="Cache the reviewed, hash-pinned calculator JavaScript")
+    source_installer.add_argument("--file", type=Path, help="Use an already downloaded public source instead of a network request")
+    generator = commands.add_parser("analysis-backfill", help="Resume local race analysis; no activity data leaves this computer")
+    generator.add_argument("--limit", type=int, default=10)
+    generator.add_argument("--dry-run", action="store_true")
+    previewer = commands.add_parser("analysis-preview", help="Read-only local calculation for one race and hypothetical climbing")
+    previewer.add_argument("activity_id", type=int)
+    previewer.add_argument("--hills", type=float, default=68)
     exporter = commands.add_parser("export", help="Export activities to a NEW file; refuses overwrite")
     exporter.add_argument("--output", type=Path, required=True)
     exporter.add_argument("--import-id", type=int, help="Restore an import's original order; default is latest known version per ID")
@@ -279,6 +303,16 @@ def main():
                 if event["processed"] == 1 or event["processed"] % 25 == 0 or event["status"] == "failed":
                     print(json.dumps(event), file=sys.stderr, flush=True)
             result = backfill(args.database, args.limit, args.delay, args.dry_run, progress=progress)
+        elif args.command == "analysis-source":
+            from generate_analysis import prepare_source
+            result = prepare_source(args.database, args.file)
+        elif args.command == "analysis-backfill":
+            from generate_analysis import generate
+            result = generate(args.database, args.limit, args.dry_run,
+                              progress=lambda event: print(json.dumps(event), file=sys.stderr, flush=True))
+        elif args.command == "analysis-preview":
+            from generate_analysis import preview
+            result = preview(args.database, args.activity_id, args.hills)
         else:
             result = export_activities(args.database, args.output, args.import_id)
         print(json.dumps(result, indent=2))
@@ -287,6 +321,8 @@ def main():
         if args.command == "weather-fetch" and result["status"] == "failed":
             return 1
         if args.command == "weather-backfill" and (result.get("stopped_on_error") or result.get("interrupted")):
+            return 1
+        if args.command == "analysis-backfill" and (result.get("error") or result.get("interrupted")):
             return 1
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Storage operation failed: {error}", file=sys.stderr)

@@ -105,7 +105,7 @@ function serverHarness(readAnalysis, options = {}) {
     } };
     const dependencies = {
         express, fs: fakeFs, "node-fetch": options.fetch || (() => { throw new Error("Unexpected network request"); }),
-        dotenv: { config() {} }, "./server/analysisStore": { readAnalysis },
+        dotenv: { config() {} }, "./server/analysisStore": { readAnalysis, previewAnalysis: options.previewAnalysis },
         "./server/syncStatus": { readSyncStatus: async () => ({ lastSuccessfulSync: null }), recordSyncSuccess: options.recordSyncSuccess || (async () => ({})), saveSyncedActivities: options.saveSyncedActivities || (async () => { writes++; }) },
     };
     vm.runInNewContext(fs.readFileSync(require.resolve("../index.js"), "utf8"), {
@@ -144,10 +144,27 @@ test("legacy analysis write endpoint cannot modify files", async () => {
 
 test("retired coordinate and positional repair routes cannot fetch or modify data", async () => {
     const h = serverHarness(async () => ({}));
-    for (const route of ["/weather/:loc", "/delete/:until", "/reloadAtIndex/:index/:runId"]) {
+    for (const route of ["/weather/:loc", "/delete/:until", "/reloadAtIndex/:index/:runId", "/runCalc/:query"]) {
         await h.routes[route]({}, h.response);
         assert([409, 410].includes(h.response.code));
     }
+    assert.equal(h.writes(), 0);
+});
+
+test("hypothetical hill previews validate inputs and use the local backend", async () => {
+    let previews = 0;
+    const h = serverHarness(async () => ({}), { previewAnalysis: async (id, hills) => {
+        previews++;
+        assert.equal(id, 11); assert.equal(hills, 100);
+        return { activity_id: id, payload: { toHilly: 1234 } };
+    } });
+    await h.routes["/analysis/:id/hills/:hills"]({ params: { id: "11", hills: "100" } }, h.response);
+    assert.equal(h.response.body.payload.toHilly, 1234);
+    for (const params of [{ id: "bad", hills: "100" }, { id: "11", hills: "-1" }, { id: "11", hills: "Infinity" }]) {
+        await h.routes["/analysis/:id/hills/:hills"]({ params }, h.response);
+        assert.equal(h.response.code, 400);
+    }
+    assert.equal(previews, 1);
     assert.equal(h.writes(), 0);
 });
 

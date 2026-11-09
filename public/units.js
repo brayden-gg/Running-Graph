@@ -228,7 +228,7 @@ let units = {
 
         optionNames: equivDistances,
         defaultValue: "1 mile",
-        getGenerate: dist => run => run.race_analysis?.temp_equivalent?.[dist] ?? run.race_analysis?.equivalent_times?.[dist],
+        getGenerate: dist => run => run.race_analysis?.temp_equivalent?.[dist],
     },
 
     flat_temp_equivalent: {
@@ -239,7 +239,7 @@ let units = {
 
         optionNames: equivDistances,
         defaultValue: "1 mile",
-        getGenerate: dist => run => run.race_analysis?.flat_temp_equivalent?.[dist] ?? run.race_analysis?.equivalent_times?.[dist],
+        getGenerate: dist => run => run.race_analysis?.flat_temp_equivalent?.[dist],
     },
 
     toFlat: {

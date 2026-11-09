@@ -2,7 +2,7 @@ const express = require("express");
 const fs = require("fs");
 const fsp = fs.promises;
 const fetch = require("node-fetch");
-const { readAnalysis } = require("./server/analysisStore");
+const { readAnalysis, previewAnalysis } = require("./server/analysisStore");
 const { readSyncStatus, recordSyncSuccess, saveSyncedActivities } = require("./server/syncStatus");
 const app = express();
 require("dotenv").config();
@@ -163,10 +163,21 @@ app.get("/getData", async (request, response) => {
     }
 });
 
-app.get("/runCalc/:query", async (request, response) => {
-    const res = await fetch("http://www.runworks.com/calculator.php?" + request.params.query);
-    const txt = await res.text();
-    response.send(txt);
+app.get("/runCalc/:query", (request, response) => {
+    response.status(410).json({ message: "Remote HTML calculator retired; calculations now run locally by activity ID." });
+});
+
+app.get("/analysis/:id/hills/:hills", async (request, response) => {
+    const activityId = Number(request.params.id);
+    const hills = Number(request.params.hills);
+    if (!Number.isSafeInteger(activityId) || activityId <= 0 || !Number.isFinite(hills) || hills < 0 || hills > 100000) {
+        return response.status(400).json({ message: "Invalid activity ID or hypothetical climbing" });
+    }
+    try {
+        response.json(await previewAnalysis(activityId, hills));
+    } catch (error) {
+        response.status(422).json({ message: "Local calculation unavailable. Check the imported activity and pinned calculator source." });
+    }
 });
 
 app.post("/updateRaceAnalysis", async (request, response) => {

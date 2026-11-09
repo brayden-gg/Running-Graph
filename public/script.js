@@ -78,8 +78,9 @@ buildControls();
 function showDataStatus(extra = "") {
     const info = data?.analysisInfo || {};
     const parts = [info.warning];
-    if (info.unverified) parts.push(`${info.unverified} recovered race analyses; calculations are unverified.`);
+    if (info.unverified) parts.push(`${info.unverified} race analyses are estimates with inferred inputs; ${info.generated || 0} calculated locally.`);
     if (info.stale) parts.push(`${info.stale} analyses withheld because their activity data changed.`);
+    if (info.invalidInputs) parts.push(`${info.invalidInputs} analyses withheld: recorded race distance needs correction.`);
     const missing = data?.strava.filter(run => run.type === "Run" && run.workout_type === 1 && !run.race_analysis).length;
     if (missing) parts.push(`${missing} races have no linked analysis.`);
     const weather = data?.weatherInfo || {};
@@ -395,7 +396,7 @@ function makeChart(data) {
                                         : ""
                                 }
                                 <p id="weather-status" class="run split" style="clear: both; text-align: center"></p>
-                                ${run.workout_type == 1 ? `<p class="run split" style="clear: both; text-align: center">${run.race_analysis ? "Recovered race analysis; calculations unverified." : "No linked race analysis available."}</p>` : ""}
+                                ${run.workout_type == 1 ? `<p class="run split" style="clear: both; text-align: center">${run.race_analysis ? "Race analysis is an estimate; inferred inputs need review." : "No linked race analysis available."}</p>` : ""}
                                 <div id="not-analysis">
                                 ${
                                     combinedDescription
@@ -459,8 +460,8 @@ function makeChart(data) {
             if (run.workout_type == 1 && run.race_analysis) {
                 let predictedRun = {
                     ...run,
-                    elapsed_time: predictTime(run),
-                    distance: predictDistance(run),
+                    elapsed_time: run.race_analysis.original.elapsed_time,
+                    distance: run.race_analysis.original.distance,
                 };
 
                 document.getElementById("predicted-distance-time").innerText = predictedRun.distance + "m: " + units.elapsed_time.display(predictedRun.elapsed_time, 2);
@@ -470,10 +471,9 @@ function makeChart(data) {
                 let flatPara = document.getElementById("flat-course");
                 let hillyPara = document.getElementById("hilly-course");
                 let hillInput = document.getElementById("hills");
-                let adjustedHills = await getAdjustedHillsTime(predictedRun, hillInput.value);
-
-                flatPara.innerText = units.elapsed_time.display(adjustedHills.toFlat, 1);
-                hillyPara.innerText = units.elapsed_time.display(adjustedHills.toHilly, 1);
+                flatPara.innerText = units.elapsed_time.display(run.race_analysis.toFlat, 1);
+                hillyPara.innerText = Number.isFinite(run.race_analysis.toHilly)
+                    ? units.elapsed_time.display(run.race_analysis.toHilly, 1) : "Choose climbing to calculate";
 
                 let defaultEqButton = document.getElementById("defaultEqButton");
                 let flatEqButton = document.getElementById("flatEqButton");
@@ -484,20 +484,7 @@ function makeChart(data) {
                     defaultEqButton.onclick = () => setEquivalentTimes(predictedRun, "equivalent_times");
                     flatEqButton.onclick = () => setEquivalentTimes(predictedRun, "flat_equivalent");
 
-                    hillsEqButton.onclick = async () => {
-                        let hills_equivalent = await getEquivalentTimes({
-                            distance: predictedRun.distance,
-                            elapsed_time: adjustedHills.toHilly,
-                        });
-                        setEquivalentTimes(
-                            {
-                                race_analysis: {
-                                    hills_equivalent,
-                                },
-                            },
-                            "hills_equivalent"
-                        );
-                    };
+                    hillsEqButton.onclick = () => recalculateHills(predictedRun);
 
                     hillsInput.onchange = () => recalculateHills(predictedRun);
                 }
@@ -528,69 +515,6 @@ function toggleAnalysis() {
         btnDiv.style.float = "left";
         btnDiv.style.width = "400px";
     }
-}
-
-async function getEquivalentTimes(run) {
-    // convert to equivilant race times for other distances
-    if (!run.elapsed_time || !run.distance) {
-        return;
-    }
-
-    let parser = new DOMParser();
-
-    const res = await fetch(`/runCalc/distance=${units.distance.generate(run)}&time=0:${run.elapsed_time}&mode=eqperformance`);
-    const txt = await res.text();
-
-    let html = parser.parseFromString(txt, "text/html");
-    let table = html.getElementsByTagName("table")[6].children[0].children;
-
-    let results = {};
-
-    for (let i = 2; i < 10; i++) {
-        let eventName = table[i].children[0].innerText;
-
-        results[eventName] = Time.parse(table[i].children[1].innerText);
-    }
-    return results;
-}
-
-async function getAdjustedHillsTime(run, hypclimb) {
-    // convert race times based on elevation
-    let parser = new DOMParser();
-
-    const res = await fetch(`/runCalc/mode=climbpace&climbing=${units.total_elevation_gain.generate(run)}&downhill=${units.total_elevation_gain.generate(run)}&distance=${units.distance.generate(run)}&time=0:${run.elapsed_time}&hypclimbing=${hypclimb}&hypdownhill=${hypclimb}`);
-    const txt = await res.text();
-
-    let html = parser.parseFromString(txt, "text/html");
-    let toFlat = Time.parse(
-        html
-            .getElementsByClassName("gen")[0]
-            .innerText.replace(/^(.*?):/, "")
-            .trim()
-    );
-    let toHilly = Time.parse(
-        html
-            .getElementsByClassName("gen")[1]
-            .innerText.replace(/^(.*?):/, "")
-            .trim()
-    );
-
-    return { toFlat, toHilly };
-}
-
-async function getAdjustedTempTime(run, weather) {
-    // convert to run at other temperature
-    if (!weather || weather.error || !Number.isFinite(weather.apparentTemperature)) {
-        return run.elapsed_time;
-    }
-
-    let parser = new DOMParser();
-
-    const res = await fetch(`/runCalc/distance=${units.distance.generate(run)}&time=0:${run.elapsed_time}&mode=to60&temp1=${weather.apparentTemperature}`);
-    const txt = await res.text();
-
-    let html = parser.parseFromString(txt, "text/html");
-    return Time.parse(html.getElementsByClassName("row2")[1].innerText);
 }
 
 function predictDistance(run) {
@@ -709,21 +633,24 @@ function setEquivalentTimes(run, mode) {
 }
 
 async function recalculateHills(run) {
-    let hillyPara = document.getElementById("hilly-course");
-    let hillInput = document.getElementById("hills");
-
-    hillyPara.innerText = "Loading...";
-
-    if (hillInput.value == undefined || hillInput.value <= 0) {
-        hillyPara.innerText = "Enter a valid number";
+    const hillyPara = document.getElementById("hilly-course");
+    const hillInput = document.getElementById("hills");
+    const hills = Number(hillInput.value);
+    if (!Number.isFinite(hills) || hills < 0 || hills > 100000) {
+        hillyPara.textContent = "Enter climbing between 0 and 100,000 ft";
         return;
     }
-
-    let adjustedHills = await getAdjustedHillsTime(run, hillInput.value);
-    hillyPara.innerText = units.elapsed_time.display(adjustedHills.toHilly, 1);
-
-    let hillyRun = await getEquivalentTimes({ distance: run.distance, elapsed_time: adjustedHills.toHilly });
-    setEquivalentTimes({ race_analysis: { hills_equivalent: hillyRun } }, "hills_equivalent");
+    hillyPara.textContent = "Calculating locally…";
+    try {
+        const response = await fetch(`/analysis/${run.id}/hills/${hills}`);
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || "Calculation failed");
+        if (document.getElementById("hills") !== hillInput || Number(hillInput.value) !== hills) return;
+        hillyPara.textContent = units.elapsed_time.display(result.payload.toHilly, 1);
+        setEquivalentTimes({ race_analysis: result.payload }, "hills_equivalent");
+    } catch (error) {
+        if (document.getElementById("hills") === hillInput) hillyPara.textContent = error.message;
+    }
 }
 
 async function recalculate(until) {

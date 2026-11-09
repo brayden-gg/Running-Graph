@@ -22,6 +22,7 @@ function prepareActivityData(json) {
                 // Explicitly replace any legacy analysis carried inside an activity.
                 race_analysis: eligible ? record.payload : undefined,
                 analysis_status: eligible ? record.status : "missing",
+                analysis_origin: eligible ? record.kind || "recovered" : undefined,
                 weather: validWeather ? payload : { error: linkedWeather?.status === "available" ? "Weather data is incomplete or has unexpected units" : payload?.error || "Weather has not been fetched for this activity" },
                 weather_status: validWeather ? "available" : linkedWeather?.status === "available" ? "invalid" : linkedWeather?.status || "missing",
                 weather_provider: validWeather ? linkedWeather.provider : undefined,

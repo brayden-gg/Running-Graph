@@ -177,7 +177,7 @@ analysis. If SQLite or Python is unavailable, activities still load, with an
 explicit warning and no fallback to positional analysis. Sync refreshes the
 chart and ID lookups. Browser-driven analysis generation from array lengths is
 removed, and `/updateRaceAnalysis` returns HTTP 409 without modifying files.
-Generating new analysis by ID remains a later step.
+Generating new analysis by ID is documented in [analysis.md](analysis.md).
 
 Weather is now attached by activity ID. Start-date or start-location changes
 withhold cached weather until refreshed; renaming an activity does not invalidate
@@ -220,6 +220,6 @@ are never automatically deleted. No source files, database records, or real
 Strava data were changed during step 7 verification; API behavior was mocked.
 
 Strava sync still updates JSON activities only. New activities need an explicit
-SQLite import and weather retrieval; generating new race analysis by ID and
-automating these storage steps remain pending. Sync is not a weather backfill or
-an analysis recalculation operation.
+SQLite import, weather retrieval and local analysis batch. These commands remain
+separate from Sync. Backend generation is now resumable by activity ID; see
+[analysis.md](analysis.md) for input review, source pinning and recovery commands.
