@@ -90,7 +90,25 @@ def download(url):
         return error.code, error.read()
 
 
-def fetch_weather(database, activity_id, refresh=False, downloader=download):
+def request_signature(activity):
+    inputs = {"adapter": ADAPTER_VERSION, "provider": PROVIDER,
+              "start_date": activity.get("start_date"), "start_latlng": activity.get("start_latlng")}
+    return inputs, sha256(canonical_json(inputs).encode("utf8"))
+
+
+def cached_result(connection, activity_id, signature, unavailable):
+    for cached in connection.execute("SELECT * FROM weather WHERE activity_id=? AND provider=? AND status != 'failed' ORDER BY id DESC", (activity_id, PROVIDER)):
+        payload = json.loads(cached["payload_json"])
+        same_inputs = json.loads(cached["provenance_json"]).get("request_signature") == signature
+        useful = (not unavailable and cached["status"] == "available") or (
+            unavailable and cached["status"] == "unavailable" and payload.get("error") == unavailable)
+        if same_inputs and useful:
+            return {"activity_id": activity_id, "weather_id": cached["id"], "status": cached["status"],
+                    "cached": True, "payload": payload}
+    return None
+
+
+def fetch_weather(database, activity_id, refresh=False, downloader=download, batch_backup=None):
     database = Path(database).resolve()
     with read_only(database) as connection:
         require_schema(connection)
@@ -99,15 +117,14 @@ def fetch_weather(database, activity_id, refresh=False, downloader=download):
             raise ValueError(f"Activity {activity_id} is not imported")
         activity = json.loads(row["payload_json"])
         request, unavailable = request_for(activity)
-        inputs = {"adapter": ADAPTER_VERSION, "provider": PROVIDER,
-                  "start_date": activity.get("start_date"), "start_latlng": activity.get("start_latlng")}
-        signature = sha256(canonical_json(inputs).encode("utf8"))
-        if not refresh and request:
-            for cached in connection.execute("SELECT * FROM weather WHERE activity_id=? AND provider=? AND status='available' ORDER BY id DESC", (activity_id, PROVIDER)):
-                if json.loads(cached["provenance_json"]).get("request_signature") == signature:
-                    return {"activity_id": activity_id, "weather_id": cached["id"], "status": "available",
-                            "cached": True, "payload": json.loads(cached["payload_json"])}
+        inputs, signature = request_signature(activity)
+        if not refresh:
+            cached = cached_result(connection, activity_id, signature, unavailable)
+            if cached:
+                return cached
         activity_hash = row["payload_sha256"]
+    if batch_backup is not None and not Path(batch_backup).is_file():
+        raise ValueError("Batch backup is missing; refusing to write weather")
     timestamp = datetime.now(timezone.utc).isoformat()
     archive = database.parent / "weather-fetches" / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:12])
     archive.mkdir(parents=True, exist_ok=False)
@@ -129,10 +146,13 @@ def fetch_weather(database, activity_id, refresh=False, downloader=download):
         except (OSError, URLError, ValueError) as error:
             status = "failed"
             payload = {"error": str(error)}
+    if batch_backup is None:
+        batch_backup = archive / "database-before-fetch.sqlite3"
+        with read_only(database) as existing, sqlite3.connect(batch_backup) as backup:
+            existing.backup(backup)
+    provenance["database_backup"] = str(Path(batch_backup).resolve())
     with (archive / "request.json").open("x") as file:
         json.dump(provenance, file, indent=2)
-    with read_only(database) as existing, sqlite3.connect(archive / "database-before-fetch.sqlite3") as backup:
-        existing.backup(backup)
     with sqlite3.connect(database) as connection:
         connection.execute("PRAGMA foreign_keys=ON")
         cursor = connection.execute("""INSERT INTO weather

@@ -235,6 +235,10 @@ def main():
     weather_fetcher.add_argument("--refresh", action="store_true", help="Append a new version even if cached; retains old records")
     weather_reader = commands.add_parser("weather-history", help="Read-only weather records, requests, and source evidence")
     weather_reader.add_argument("activity_id", type=int)
+    backfiller = commands.add_parser("weather-backfill", help="Resume missing weather in a bounded, throttled batch")
+    backfiller.add_argument("--limit", type=int, default=100, help="Maximum activities to process (default 100, max 4000)")
+    backfiller.add_argument("--delay", type=float, default=1.0, help="Minimum seconds between request starts (at least 1)")
+    backfiller.add_argument("--dry-run", action="store_true", help="Report coverage and pending work without changing anything")
     exporter = commands.add_parser("export", help="Export activities to a NEW file; refuses overwrite")
     exporter.add_argument("--output", type=Path, required=True)
     exporter.add_argument("--import-id", type=int, help="Restore an import's original order; default is latest known version per ID")
@@ -260,12 +264,20 @@ def main():
         elif args.command == "weather-history":
             from weather import weather_history
             result = weather_history(args.database, args.activity_id)
+        elif args.command == "weather-backfill":
+            from weather_backfill import backfill
+            def progress(event):
+                if event["processed"] == 1 or event["processed"] % 25 == 0 or event["status"] == "failed":
+                    print(json.dumps(event), file=sys.stderr, flush=True)
+            result = backfill(args.database, args.limit, args.delay, args.dry_run, progress=progress)
         else:
             result = export_activities(args.database, args.output, args.import_id)
         print(json.dumps(result, indent=2))
         if args.command == "inspect" and not result["ok"]:
             return 1
         if args.command == "weather-fetch" and result["status"] == "failed":
+            return 1
+        if args.command == "weather-backfill" and (result.get("stopped_on_error") or result.get("interrupted")):
             return 1
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Storage operation failed: {error}", file=sys.stderr)

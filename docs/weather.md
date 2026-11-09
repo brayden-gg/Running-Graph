@@ -1,8 +1,9 @@
-# Historical weather: sample validation (step 4)
+# Historical weather: samples and resumable backfill
 
 This adapter uses the [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api).
-Only explicit single-activity requests are enabled. There is no automatic or bulk
-backfill and the frontend has not switched weather sources in this step.
+Single-activity requests and an explicit resumable batch command are available.
+The approved initial backfill is complete. The frontend has not switched weather
+sources yet.
 
 ```sh
 python3 scripts/storage.py weather-fetch 3706182948
@@ -74,3 +75,71 @@ validates the integration, not the exact weather experienced on the run.
 The initial DNS and Python CA-bundle failures are retained as failed attempts.
 The adapter now uses the OS CA bundle when Python has no default CA file;
 certificate and hostname verification remain enabled.
+
+## Step 5: resumable backfill
+
+Inspect coverage without making requests, writing records, or creating files:
+
+```sh
+python3 scripts/storage.py weather-backfill --dry-run
+```
+
+After approving the transfer of activity dates and start coordinates to
+Open-Meteo, run a bounded batch (100 activities by default):
+
+```sh
+python3 scripts/storage.py weather-backfill --limit 100
+# The existing dataset fits in this explicitly larger batch:
+python3 scripts/storage.py weather-backfill --limit 2075
+```
+
+Rerun the same command to resume. It skips successful weather cached for the
+current start date/location and adapter version. Missing-location results are
+also reused. Changed inputs become pending again. Recent dates become eligible
+when ERA5's date availability permits; an earlier "archive not ready" result
+does not permanently suppress them.
+
+Requests are sequential, with at least one second between request starts.
+`--delay` may increase spacing to as much as 60 seconds; the minimum is enforced.
+A batch accepts at most 4000 activities. These bounds are below the provider's
+[published limits](https://open-meteo.com/en/terms) for this dataset, but other
+traffic using the same IP can also consume quota. Any HTTP/provider/validation
+failure stops the batch immediately, without retrying. Wait for the applicable
+limit to reset before resuming after a 429.
+
+Each completed activity commits separately. Ctrl-C leaves completed records
+intact. If interrupted between the commit and the progress log, the database
+cache still allows the next invocation to resume correctly. A nonzero exit code
+indicates a failed or interrupted batch.
+
+Each nonempty batch creates `data/weather-backfills/UNIQUE-DIRECTORY/`:
+
+- `plan.json`: all pending activity IDs, unavailable reasons, and batch settings.
+- `database-before-backfill.sqlite3`: one full pre-batch backup, shared by all
+  writes in this batch instead of a full copy per activity.
+- `events.jsonl`: flushed progress records with activity ID, weather row ID,
+  status and the per-attempt archive path.
+- `result.json`: final counts and pending work after completion or Ctrl-C.
+
+The per-attempt `weather-fetches` directories still retain raw responses,
+request inputs and hashes. Their provenance points to the shared batch backup.
+Standalone `weather-fetch` keeps its own pre-fetch database backup as before.
+Nothing is deleted or pruned. Use one storage writer at a time.
+
+The initial bulk execution was blocked by automatic approval review. The user
+then explicitly approved sending the activity start dates and coordinates to
+Open-Meteo, and the backfill completed successfully.
+
+Final coverage: **2075 activities**, **1510 with weather** (3 original samples
+plus 1507 new downloads), **565 unavailable because no usable location exists**,
+and **zero pending**. There were no backfill request failures. The two earlier
+sample environment failures remain preserved in history.
+
+The completed run is in
+`data/weather-backfills/20261109T030730Z-74cdad97976a/`. Its `verification.json`
+records successful checks of all 1510 raw response hashes, normalization and UTC
+hour selections, source-file hashes, database integrity, the pre-batch backup,
+and preservation of all preexisting records including 118 race analyses.
+Repeating the backfill was verified to make no requests or writes when coverage
+is complete. Historical weather display and analysis recalculation remain
+separately reviewed steps.

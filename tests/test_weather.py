@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from storage import import_data, inspect_database
 from weather import fetch_weather, normalize, request_for, weather_history
+from weather_backfill import backfill, backfill_plan
 
 
 class WeatherTests(unittest.TestCase):
@@ -111,6 +112,66 @@ class WeatherTests(unittest.TestCase):
         self.assertIsNone(request)
         self.assertIn("not ready", reason)
         self.assertIsNone(request_for({**self.activity, "start_latlng": [91, -71]})[0])
+
+    def seed_multiple(self):
+        self.seed()
+        (self.root / "strava-data.json").write_text(json.dumps([
+            self.activity, {**self.activity, "id": 22}, {**self.activity, "id": 33, "start_latlng": []}]))
+        import_data(self.root, self.database, self.root / "archive")
+
+    def test_backfill_bounds_and_resumes_without_duplicate_requests(self):
+        self.seed_multiple()
+        first = backfill(self.database, limit=1, downloader=self.download)
+        self.assertEqual(first["processed"], 1)
+        self.assertEqual(first["remaining"], 2)
+        second = backfill(self.database, limit=10, downloader=self.download)
+        self.assertEqual(second["results"], {"available": 1, "unavailable": 1})
+        self.assertEqual(second["remaining"], 0)
+        self.assertEqual(self.calls, 2)
+        before = self.database.read_bytes()
+        done = backfill(self.database, downloader=self.download)
+        self.assertEqual(done["processed"], 0)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(self.calls, 2)
+
+    def test_backfill_stops_on_provider_failure_and_retries_only_on_resume(self):
+        self.seed_multiple()
+        failed = backfill(self.database, downloader=lambda url: (429, b'{"error":true}'))
+        self.assertTrue(failed["stopped_on_error"])
+        self.assertEqual(failed["requests"], 1)
+        self.assertEqual(failed["remaining"], 3)
+        resumed = backfill(self.database, limit=1, downloader=self.download)
+        self.assertEqual(resumed["results"], {"available": 1})
+        self.assertEqual([r["status"] for r in weather_history(self.database, 11)], ["failed", "available"])
+
+    def test_backfill_spacing_and_one_shared_backup(self):
+        self.seed_multiple()
+        clock = [0]
+        sleeps = []
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+        result = backfill(self.database, limit=10, downloader=self.download, sleeper=sleep, monotonic=lambda: clock[0])
+        self.assertEqual(sleeps, [1.0])
+        archive = Path(result["archive_directory"])
+        self.assertEqual(len(list(self.database.parent.rglob("database-before-backfill.sqlite3"))), 1)
+        self.assertEqual(len(list(self.database.parent.rglob("database-before-fetch.sqlite3"))), 0)
+        backup = archive / "database-before-backfill.sqlite3"
+        self.assertEqual(inspect_database(backup)["counts"]["weather"], 0)
+        for activity_id in [11, 22, 33]:
+            self.assertEqual(weather_history(self.database, activity_id)[0]["provenance_json"]["database_backup"], str(backup))
+
+    def test_backfill_dry_run_is_read_only_and_validates_limits(self):
+        self.seed_multiple()
+        before = self.database.read_bytes()
+        result = backfill(self.database, dry_run=True)
+        self.assertEqual(result["pending_requests"], 2)
+        self.assertEqual(result["pending_unavailable"], 1)
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertFalse((self.database.parent / "weather-backfills").exists())
+        for options in [{"delay": 0}, {"limit": 0}, {"delay": float("nan")}, {"limit": 4001}]:
+            with self.assertRaises(ValueError):
+                backfill(self.database, **options)
 
 
 if __name__ == "__main__":
