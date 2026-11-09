@@ -182,3 +182,7 @@ Generating new analysis by ID remains a later step.
 Weather is still read using the legacy JSON layout; this change does not certify
 its associations. Missing weather records have an explicit fallback to prevent
 undefined-record errors. Historical weather replacement remains the next step.
+
+The step 4 single-activity adapter and its preservation/inspection commands are
+documented in [weather.md](weather.md). Weather backfill and frontend weather
+switching are separate review checkpoints.

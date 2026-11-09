@@ -230,6 +230,11 @@ def main():
     analysis_reader.add_argument("activity_id", type=int)
     frontend_reader = commands.add_parser("frontend-analysis", help="Read-only ID lookup for the Express app")
     frontend_reader.add_argument("--activities-file", type=Path, default=ROOT / "strava-data.json")
+    weather_fetcher = commands.add_parser("weather-fetch", help="Fetch and cache ONE imported activity's historical weather")
+    weather_fetcher.add_argument("activity_id", type=int)
+    weather_fetcher.add_argument("--refresh", action="store_true", help="Append a new version even if cached; retains old records")
+    weather_reader = commands.add_parser("weather-history", help="Read-only weather records, requests, and source evidence")
+    weather_reader.add_argument("activity_id", type=int)
     exporter = commands.add_parser("export", help="Export activities to a NEW file; refuses overwrite")
     exporter.add_argument("--output", type=Path, required=True)
     exporter.add_argument("--import-id", type=int, help="Restore an import's original order; default is latest known version per ID")
@@ -249,10 +254,18 @@ def main():
             result = analysis_history(args.database, args.activity_id)
         elif args.command == "frontend-analysis":
             result = frontend_analysis(args.database, args.activities_file)
+        elif args.command == "weather-fetch":
+            from weather import fetch_weather
+            result = fetch_weather(args.database, args.activity_id, args.refresh)
+        elif args.command == "weather-history":
+            from weather import weather_history
+            result = weather_history(args.database, args.activity_id)
         else:
             result = export_activities(args.database, args.output, args.import_id)
         print(json.dumps(result, indent=2))
         if args.command == "inspect" and not result["ok"]:
+            return 1
+        if args.command == "weather-fetch" and result["status"] == "failed":
             return 1
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Storage operation failed: {error}", file=sys.stderr)
