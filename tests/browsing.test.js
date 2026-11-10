@@ -47,7 +47,7 @@ async function page() {
             destroy() { destroyed++; }
         },
     });
-    for (const name of ["time.js", "commonEvents.js", "units.js", "MenuElement.js", "activityData.js", "syncController.js", "script.js"]) {
+    for (const name of ["time.js", "commonEvents.js", "units.js", "MenuElement.js", "activityData.js", "syncController.js", "activityPreview.js", "script.js"]) {
         vm.runInContext(fs.readFileSync(path.join(__dirname, "../public", name), "utf8"), context, { filename: name });
     }
     await new Promise(resolve => setImmediate(resolve));

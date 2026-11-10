@@ -27,6 +27,10 @@ One workflow button shows the next available action, including connection and
 recovery. It prioritizes unfinished saved processing before another Strava sync;
 per-stage progress stays visible.
 
+Selecting a chart point shows a local activity preview with its saved route,
+primary photo, stats and weather. Your Strava profile can stay private. See
+[activity preview details](./docs/activity-preview.md).
+
 ### Feature Ideas:
 
 -   [x] Improve file structure

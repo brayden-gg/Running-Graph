@@ -62,9 +62,10 @@ test("missing, stale, malformed and mismatched weather cannot enter charts as va
     }
 });
 
-test("chart detail clicks preserve conditional height and handle missing weather", async () => {
+test("chart detail clicks show the local preview and handle missing weather", async () => {
     const nodes = { graph: { getContext: () => ({}) }, widget: {}, "weather-status": {} };
     const context = vm.createContext({
+        activityPreviewMarkup: require("../public/activityPreview").activityPreviewMarkup, mountActivityPreview: () => () => {},
         console: { log() {} }, document: { getElementById: id => nodes[id] },
         points: [], graph: undefined, filterTextInc: { value: "." }, filterTextExc: { value: "a^" },
         xAxis: { value: "date" }, yAxis: { value: "date" }, activityType: { value: "Run" },
@@ -85,11 +86,13 @@ test("chart detail clicks preserve conditional height and handle missing weather
     ], weatherByActivityId: { 11: weatherRecord } });
     context.render(data);
     await nodes.graph.onclick({ index: 0 });
-    assert(nodes.widget.innerHTML.includes('height="300"'));
-    assert(nodes.widget.innerHTML.includes("74&deg;"));
-    assert(nodes["weather-status"].textContent.includes("Open-Meteo / ERA5"));
+    assert(nodes.widget.innerHTML.includes('class="activity-preview"'));
+    assert(!nodes.widget.innerHTML.includes("<iframe"));
+    assert(nodes.widget.innerHTML.includes("74&#176;F"));
+    assert.equal(nodes["weather-status"].textContent, "");
+    assert.equal(nodes["weather-status"].hidden, true);
     await nodes.graph.onclick({ index: 1 });
-    assert(nodes.widget.innerHTML.includes('height="131"'));
+    assert(nodes.widget.innerHTML.includes("No saved route or photos"));
     assert(nodes["weather-status"].textContent.includes("not been fetched"));
 });
 

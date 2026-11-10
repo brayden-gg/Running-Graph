@@ -394,28 +394,9 @@ function makeChart(data) {
 
             let combinedDescription = (run.description || "") + "\n" + (run.private_note || "");
 
+            widget._disposeActivityPreview?.();
             widget.innerHTML = `
-                                <iframe title="Strava activity" height="${!weather.error ? 300 : 131}" width="390" frameborder='0' allowtransparency='true' scrolling='no'    style="float: left; margin: 0px; margin-right: 50px; border-radius: 10px" src='https://strava-embeds.com/activity/${run.id}'></iframe>
-                                ${
-                                    !weather.error
-                                        ? `
-                                <div style="border-bottom: 1px solid #666; height: 400px; background-color: rgba(255, 255, 255, 0);" >
-                                        <div style="float: left; text-align: center; width: 133px;"> 
-                                                <h1 class="run stat" >&nbsp;${weather.temperature.toFixed(0)}&deg; </h1>
-                                                <p class="run " style="margin-top: 0px">Temperature</p>
-                                        </div>
-                                        <div style="float: left; text-align: center; width: 133px;"> 
-                                                <h1 class="run stat">&nbsp;${weather.apparentTemperature.toFixed(0)}&deg; </h1>
-                                                <p class="run " style="margin-top: 0px">Feels Like</p>
-                                        </div>
-                                        <div style= "float: left; text-align: center; width: 133px;"> 
-                                                <h1 class="run stat">&nbsp;${(weather.humidity * 100).toFixed(0)}%</h1>
-                                                <p class= "run" style="margin-top: 0px">Humidity</p>
-                                        </div>
-                                </div>
-                                `
-                                        : ""
-                                }
+                                ${activityPreviewMarkup(run, weather)}
                                 <p id="weather-status" class="run split" style="clear: both; text-align: center"></p>
                                 ${run.workout_type == 1 ? `<p class="run split" style="clear: both; text-align: center">${run.race_analysis ? "Race analysis is an estimate; inferred inputs need review." : "No linked race analysis available."}</p>` : ""}
                                 <div id="not-analysis">
@@ -475,8 +456,11 @@ function makeChart(data) {
                                 }
                                 `;
 
-            document.getElementById("weather-status").textContent = weather.error ||
-                `Open-Meteo / ERA5 estimate at ${new Date(weather.time * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC (hour at or before start).`;
+            widget._disposeActivityPreview = mountActivityPreview(document.getElementById("activity-preview"), run);
+
+            const weatherStatus = document.getElementById("weather-status");
+            weatherStatus.textContent = weather.error || "";
+            weatherStatus.hidden = !weather.error;
 
             if (run.workout_type == 1 && run.race_analysis) {
                 let predictedRun = {

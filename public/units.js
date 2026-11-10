@@ -2,6 +2,13 @@ let bestEffortDistances = ["400m", "1/2 mile", "1k", "1 mile", "2 mile", "5k", "
 let equivDistances = ["1 mile", "3000 m", "2 miles", "5K", "8K", "10K"];
 
 let units = {
+    kudos: {
+        title: "Kudos",
+        symbol: "Kudos",
+        display: val => String(val),
+        generate: run => Number.isInteger(run.kudos_count) && run.kudos_count >= 0 ? run.kudos_count : undefined,
+        supportedActivityTypes: "all",
+    },
     temperature: {
         title: "Temperature",
         symbol: "ºF",
@@ -274,7 +281,8 @@ let units = {
             if (run.workout_type !== 1) {
                 return;
             }
-            let matches = (run.description + run.private_note)
+            const text = [run.description, run.private_note].filter(value => typeof value === "string").join("\n");
+            let matches = text
                 .match(/\d{1,2}:(?:\d{1,2}:?)+(?:\.\d+)?/g)
                 ?.map(Time.parse)
                 ?.filter(e => !isNaN(e));
@@ -284,7 +292,9 @@ let units = {
             }
 
             let laps = run.laps?.length > 2 ? run.laps : run.splits_standard?.length > 2 ? run.splits_standard : undefined;
-            return laps?.filter(e => calcPace(e.distance, e.elapsed_time) < new Time("8:00") && e.elapsed_time < new Time("12:30")).map((_, i, a) => a.filter(e => e.split - 1 <= i).reduce((p, c) => p + c.elapsed_time, 0));
+            let cumulative = 0;
+            return laps?.filter(e => calcPace(e.distance, e.elapsed_time) < new Time("8:00") && e.elapsed_time < new Time("12:30"))
+                .map(lap => cumulative += lap.elapsed_time);
         },
         COLOR: data => {
             let point = data.dataset.data[data.dataIndex];
@@ -301,10 +311,11 @@ let units = {
             if (run.workout_type !== 3) {
                 return;
             }
-            let matches = (run.description + run.private_note).match(/(?:\d{1,2}\:){1,2}\d{2}(?:\.\d+)?/g);
-            if (run.name.match(/[1-4][05]0/)) {
+            const text = [run.description, run.private_note].filter(value => typeof value === "string").join("\n");
+            let matches = text.match(/(?:\d{1,2}\:){1,2}\d{2}(?:\.\d+)?/g);
+            if (typeof run.name === "string" && run.name.match(/[1-4][05]0/)) {
                 //distance is 100m-450m: allow time formats without colon separator
-                let numbers = (run.description + run.private_note).match(/\d+(?:\.\d+)?/g);
+                let numbers = text.match(/\d+(?:\.\d+)?/g);
                 let seconds = numbers?.filter(e => +e >= 10 && +e <= 99);
                 matches = matches && seconds ? matches.concat(seconds) : matches ?? seconds;
             }

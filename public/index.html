@@ -8,6 +8,8 @@
         <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8"></script>
         <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@0.7.7"></script>
 
+        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+        <link rel="stylesheet" href="activityPreview.css" />
         <title>Strava Visualizer</title>
         <style>
             #widget {
@@ -15,9 +17,11 @@
                 margin-top: 130px;
                 background-color: #fff;
                 width: 400px;
-                height: 640px;
+                min-height: 0;
+                height: auto;
+                display: flow-root;
                 border: 1px solid #000;
-                border-radius: 10px;
+                border-radius: 16px;
                 padding: 0px;
                 padding-top: 0px;
                 font-family: "Helvetica Neue";
@@ -94,6 +98,8 @@
 
         <script src="activityData.js"></script>
         <script src="syncController.js"></script>
+        <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+        <script src="activityPreview.js"></script>
         <script src="script.js"></script>
     </body>
 </html>
