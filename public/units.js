@@ -448,11 +448,18 @@ let units = {
     },
     is_commute: {
         title: "Is Commute",
-        symbol: "",
+        symbol: "1/0",
         display: val => val,
         generate: run => {
             return run.commute ? 1 : 0;
         },
         supportedActivityTypes: ["Ride"],
+    },
+        has_private_note: {
+        title: "Has Private Note",
+        symbol: "1/0",
+        display: val => String(val),
+        generate: run => typeof run.private_note === "string" && run.private_note.trim().length > 0 ? 1 : 0,
+        supportedActivityTypes: "all",
     },
 };
