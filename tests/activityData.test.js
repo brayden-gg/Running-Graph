@@ -65,8 +65,10 @@ test("missing, stale, malformed and mismatched weather cannot enter charts as va
 test("chart detail clicks show the local preview and handle missing weather", async () => {
     const nodes = { graph: { getContext: () => ({}) }, widget: {}, "weather-status": {} };
     const context = vm.createContext({
+        previewEscape: require("../public/activityPreview").previewEscape,
         activityPreviewMarkup: require("../public/activityPreview").activityPreviewMarkup, mountActivityPreview: () => () => {},
         console: { log() {} }, document: { getElementById: id => nodes[id] },
+        calcPace: (meters, seconds) => seconds / (meters / 1609.34),
         points: [], graph: undefined, filterTextInc: { value: "." }, filterTextExc: { value: "a^" },
         xAxis: { value: "date" }, yAxis: { value: "date" }, activityType: { value: "Run" },
         enableTrendLine: { value: "off" }, xLabel: "date", yLabel: "date",
@@ -82,7 +84,7 @@ test("chart detail clicks show the local preview and handle missing weather", as
     const source = fs.readFileSync(require.resolve("../public/script.js"), "utf8");
     vm.runInContext(source.slice(source.indexOf("function makeChart(data)"), source.indexOf("function calcPace(")) + "\nthis.render = makeChart;", context);
     const data = prepareActivityData({ strava: [
-        { id: 11, name: "Located run", type: "Run" }, { id: 22, name: "No location", type: "Run" },
+        { id: 11, name: "Located run", type: "Run" }, { id: 22, name: "No location", type: "Run", description: "<b>Keep this text</b>", splits_standard: [{ distance: 1609.34, moving_time: 360, elapsed_time: 360 }, { distance: 1609.34, moving_time: 370, elapsed_time: 370 }] },
     ], weatherByActivityId: { 11: weatherRecord } });
     context.render(data);
     await nodes.graph.onclick({ index: 0 });
@@ -93,6 +95,8 @@ test("chart detail clicks show the local preview and handle missing weather", as
     assert.equal(nodes["weather-status"].hidden, true);
     await nodes.graph.onclick({ index: 1 });
     assert(nodes.widget.innerHTML.includes("No saved route or photos"));
+    assert(nodes.widget.innerHTML.includes("&lt;b&gt;Keep this text&lt;/b&gt;"));
+    assert(nodes.widget.innerHTML.includes("Lap 2"));
     assert(nodes["weather-status"].textContent.includes("not been fetched"));
 });
 
@@ -107,7 +111,7 @@ function serverHarness(readAnalysis, options = {}) {
     let checkpoint = null;
     let savedActivities = [race];
     const receipts = new Map();
-    const fakeFs = { readFileSync: () => "{}", promises: {
+    const fakeFs = { readFileSync: () => JSON.stringify(options.config || {}), promises: {
         readFile: async name => JSON.stringify(name === "strava-data.json" ? [race] : []),
         writeFile: async () => { writes++; },
     } };
@@ -127,7 +131,7 @@ function serverHarness(readAnalysis, options = {}) {
         "./server/stravaSync": require("../server/stravaSync"),
         "./server/activityImport": {
             isRunning: () => false,
-            status: async () => ({ phase: "current", imported_activities: 1 }),
+            status: options.importStatus || (async () => ({ phase: "current", imported_activities: 1 })),
             run: async () => { imports++; return options.importActivities ? options.importActivities() : { phase: "current", imported_activities: 1, added_activities: 0 }; },
         },
         "./server/analysisProcessor": {
@@ -308,4 +312,47 @@ test("unfinished weather prevents automatic analysis", async () => {
         analysisStart: async () => { throw new Error("Must wait for weather"); } });
     await h.routes["/import-activities"]({}, h.response);
     assert.equal(h.response.body.analysisStatus.phase, "waiting_weather");
+});
+
+test("unexpected processing errors produce a response and release the admission lock", async () => {
+    let starts = 0;
+    const h = serverHarness(async () => ({}), { weatherStart: async () => {
+        if (++starts === 1) throw new Error("Unexpected worker error");
+        return { phase: "current" };
+    } });
+    await h.routes["/process-weather"]({}, h.response);
+    assert.equal(h.response.code, 500);
+    assert.match(h.response.body.message, /Saved data is retained/);
+    h.response.code = 200;
+    await h.routes["/process-weather"]({}, h.response);
+    assert.equal(h.response.code, 200);
+    assert.equal(starts, 2);
+});
+
+test("processing preflight cannot overlap a sync or another processing request", async () => {
+    let release;
+    const h = serverHarness(async () => ({}), { importStatus: () => new Promise(resolve => { release = resolve; }) });
+    const pending = h.routes["/process-weather"]({}, h.response);
+    const second = { code: 200, status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
+    await h.routes["/update"]({}, second);
+    assert.equal(second.code, 409);
+    second.code = 200;
+    await h.routes["/process-analysis"]({}, second);
+    assert.equal(second.code, 409);
+    assert.equal(h.imports(), 0);
+    release({ phase: "current" });
+    await pending;
+    assert.equal(h.weatherStarts(), 1);
+});
+
+test("browser connection metadata excludes server credentials and tokens", async () => {
+    const h = serverHarness(async () => ({}), { config: { client_id: 123, client_secret: "secret", generated_token: "access", refresh_token: "refresh" },
+        fetch: async () => ({ ok: true, json: async () => ({ access_token: "new-access", refresh_token: "new-refresh" }) }) });
+    await h.routes["/config"]({}, h.response);
+    assert.equal(h.response.body.client_id, 123);
+    assert.deepEqual(Object.keys(h.response.body), ["client_id"]);
+    await h.routes["/fixCode/:code"]({ params: { code: "authorization-code" } }, h.response);
+    assert.equal(h.response.body.success, true);
+    assert.equal(h.response.body.access_token, undefined);
+    assert.equal(h.writes(), 1);
 });

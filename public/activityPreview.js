@@ -48,6 +48,7 @@ function activityPreviewModel(activity) {
     }
     const date = new Date(activity.start_date_local || activity.start_date);
     const localDate = activity.start_date_local ? { timeZone: "UTC" } : {};
+    const summaryRoute = decodeActivityRoute(activity.map?.summary_polyline);
     return {
         title: activity.name || "Untitled activity", type: activity.sport_type || activity.type || "Activity",
         date: Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { ...localDate, month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "Date unavailable",
@@ -56,7 +57,7 @@ function activityPreviewModel(activity) {
         pace: distance > 0 && seconds > 0 ? duration(seconds / distance) : "—",
         elevation: Number.isFinite(activity.total_elevation_gain) ? `${Math.round(activity.total_elevation_gain * 3.28084)} ft gain` : null,
         photos: activityPhotoUrls(activity),
-        route: decodeActivityRoute(activity.map?.summary_polyline).length ? decodeActivityRoute(activity.map.summary_polyline) : decodeActivityRoute(activity.map?.polyline),
+        route: summaryRoute.length ? summaryRoute : decodeActivityRoute(activity.map?.polyline),
         href: Number.isSafeInteger(activity.id) && activity.id > 0 ? `https://www.strava.com/activities/${activity.id}` : null,
     };
 }
@@ -136,4 +137,4 @@ function mountActivityPreview(element, activity, leaflet = globalThis.L) {
     return () => { map?.remove(); };
 }
 
-if (typeof module !== "undefined") module.exports = { decodeActivityRoute, activityPhotoUrls, activityPreviewModel, activityPreviewMarkup, mountActivityPreview };
+if (typeof module !== "undefined") module.exports = { previewEscape, decodeActivityRoute, activityPhotoUrls, activityPreviewModel, activityPreviewMarkup, mountActivityPreview };

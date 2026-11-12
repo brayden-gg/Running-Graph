@@ -3,8 +3,7 @@
 Restart `node index.js` and refresh after this change. Each Sync/Resume batch
 attempts to import saved activity JSON into SQLite after Strava processing, even
 if Strava stopped with a rate-limit error or partial progress. Successful import
-now hands off to bounded automatic weather processing; analysis automation is
-still pending. See [weather-automation.md](weather-automation.md).
+hands off to continuous weather processing, then local race analysis. See [weather-automation.md](weather-automation.md).
 
 ## Separate sync and import stages
 
@@ -17,7 +16,7 @@ still pending. See [weather-automation.md](weather-automation.md).
   turn successful Strava downloads into a failed remote sync or discard partial
   downloads. An HTTP 429 still reports Strava's rate limit independently of the
   import outcome.
-- **Retry Activity Import** calls `POST /import-activities` without making Strava
+- **Retry Import** calls `POST /import-activities` without making Strava
   requests. It can import an existing local backlog before another remote sync.
 - The server serializes sync and import work in this instance, and repeated
   local import requests share one subprocess. Use one storage writer at a time.
@@ -65,7 +64,7 @@ python3 scripts/storage.py inspect
 
 The Node bridge is `server/activityImport.js`; it uses Python 3 from PATH with a
 two-minute process timeout and no third-party packages. If Python or SQLite is
-unavailable, the page keeps downloaded activities and exposes the retry button.
+unavailable, the page keeps downloaded activities and offers Retry Import on the workflow button.
 Validation/schema errors must be resolved before retrying. The database
 transaction rolls back on failure; any already-created source snapshots remain.
 If a process is interrupted after commit but before returning its result, the

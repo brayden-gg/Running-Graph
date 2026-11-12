@@ -167,7 +167,6 @@ function makeChart(data) {
     points = [];
     let stravaData = data.strava.filter(e => e?.name?.match(new RegExp(filterTextInc.value, "i")) && !e?.name?.match(new RegExp(filterTextExc.value, "i")));
 
-    console.log(xAxis.value, yAxis.value);
 
     let labels = [];
 
@@ -363,17 +362,13 @@ function makeChart(data) {
 
             let { run, weather } = chartData.datasets[category].data[idx];
 
-            console.log(run, weather, activePoint[0]);
 
             let widget = document.getElementById("widget");
 
             let splits_tag = "";
             let dots = false;
-            let splits = run.laps;
+            const splits = run.laps?.length > 1 ? run.laps : run.splits_standard;
             if (splits && splits.length > 1) {
-                if (run.splits_standard && splits.length <= 1) {
-                    splits = run.splits_standard;
-                }
                 let show = splits.filter(e => {
                     let pace = calcPace(e.distance, e.moving_time);
                     return run.workout_type != 3 || pace < SLOW; //only dont't show it if it's a workout AND the pace is too slow
@@ -392,7 +387,7 @@ function makeChart(data) {
                 }
             }
 
-            let combinedDescription = (run.description || "") + "\n" + (run.private_note || "");
+            const combinedDescription = [run.description, run.private_note].filter(value => typeof value === "string" && value.trim()).join("\n");
 
             widget._disposeActivityPreview?.();
             widget.innerHTML = `
@@ -405,7 +400,7 @@ function makeChart(data) {
                                         ? `
                                 <div style="float: left; width: ${!weather.error && splits_tag ? 200 : 400}px; text-align: center; margin-top: 10px">
                                         <p class="run split"><b>Description:</b></p>
-                                        <p class="run split" style="margin-left: 10px; margin-right: 10px; text-align: center">${combinedDescription.replace(/\n/g, "<br>")}</p>
+                                        <p class="run split" style="margin-left: 10px; margin-right: 10px; text-align: center">${previewEscape(combinedDescription).replace(/\n/g, "<br>")}</p>
                                 </div>`
                                         : ""
                                 }
@@ -665,21 +660,3 @@ async function recalculateHills(run) {
         if (document.getElementById("hills") === hillInput) hillyPara.textContent = error.message;
     }
 }
-
-async function recalculate(until) {
-    await fetch("/delete/" + until);
-    console.log("deleted");
-    await fetch("/update");
-    console.log("updated");
-}
-
-async function reloadAtIndex(index, id) {
-    id = id || data.strava[index].id;
-    await fetch("/reloadAtIndex/" + index + "/" + id);
-    console.log("Reloaded");
-}
-
-// function analyzeWorkout(run) {
-//     //let nameMatches = commonEvents.map(event => event.names.filter(name => new RegExp(name, "i").exec(run.name)));
-
-// }

@@ -7,24 +7,26 @@
         <title>Strava OAuth Token</title>
     </head>
     <body>
-        <p>code: <span id="code"> waiting...</span></p>
-        <p>Updated: <span id="updated">waiting...</span></p>
-        <p>Access Token: <span id="access-token">waiting...</span></p>
-        <p></p>
+        <p id="connection-status" role="status">Connecting to Strava…</p>
+        <p><a href="index.html">Return to activities</a></p>
         <script>
-            let query = new URLSearchParams(window.location.search);
-            let code = query.get("code");
-            let resp;
-            let json;
-            document.getElementById("code").innerText = code;
-
             (async () => {
-                resp = await fetch("/fixCode/" + code);
-                json = await resp.json();
-                document.getElementById("updated").innerText = json.success;
-                document.getElementById("access-token").innerText = json.access_token;
-                if (resp.ok && json.success) {
+                const query = new URLSearchParams(window.location.search);
+                const code = query.get("code");
+                const status = document.getElementById("connection-status");
+                // The authorization code is no longer needed in browser history.
+                window.history.replaceState(null, "", window.location.pathname);
+                if (!code || query.get("error")) {
+                    status.textContent = "Strava connection was not completed. Return to activities to try again.";
+                    return;
+                }
+                try {
+                    const response = await fetch("/fixCode/" + encodeURIComponent(code), { cache: "no-store" });
+                    const result = await response.json();
+                    if (!response.ok || !result.success) throw new Error(result.message || "Strava connection failed");
                     window.location.replace("index.html");
+                } catch (error) {
+                    status.textContent = error.message + ". Return to activities to try again.";
                 }
             })();
         </script>

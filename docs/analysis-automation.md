@@ -11,7 +11,7 @@ it makes no Strava or weather requests and never downloads calculator code.
 
 Analysis processes races continuously in internal batches of at most **25 races**.
 Successful batches automatically continue until all eligible races are calculated.
-**Resume Analysis** continues interrupted work; **Retry Analysis** retries errors
+**Continue Analysis** continues interrupted work; **Retry Analysis** retries errors
 without repeating sync, import or weather. Automatic handoffs skip known failures.
 Progress and errors are independent of the other stages. The chart reloads when
 a worker finishes. Opening a page or polling status never launches processing.
@@ -32,13 +32,15 @@ ones. All calculations remain unverified estimates.
 The Python worker holds `data/analysis-backfill.lock`; duplicate workers fail
 before calculating. The lock releases on process exit and status detects a
 worker surviving a Node restart. Browser closure does not stop a worker. A Node
-restart can interrupt the automatic weather-to-analysis handoff; use **Resume
+restart can interrupt the automatic weather-to-analysis handoff; use **Continue
 Analysis** once weather finishes. Completed rows survive interruption, and the
 each batch subprocess has a two-minute timeout. Keep one manual storage writer at a time.
 
 Every nonempty batch retains its plan, full pre-batch SQLite backup, per-result
 journal and final report in `data/analysis-jobs/`. No source JSON, prior analysis
 or weather records are deleted or overwritten.
+
+Continue Analysis and Retry Analysis are labels on the single workflow button.
 
 ## Verification
 

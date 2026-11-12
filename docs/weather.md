@@ -159,10 +159,11 @@ refresh does not hide an older successful result for unchanged inputs. The
 frontend checks required numeric values and units before plotting or formatting.
 Unavailable weather has an explicit message and is omitted from weather axes.
 
-The detail panel labels weather as an Open-Meteo / ERA5 estimate and shows the
-selected UTC hour. The existing 300px/131px iframe-height rule remains. The page
-links to Open-Meteo for attribution. Recovered race calculations retain their
-unverified labels and are not recomputed by this change.
+The compact local activity preview shows saved weather values. The detailed
+provider timestamp is retained in the weather data rather than displayed beneath
+the card. The page links to Open-Meteo for attribution. The former Strava iframe
+has been replaced; see [activity-preview.md](activity-preview.md). Recovered race
+calculations retain their unverified labels.
 
 The original weather JSON, all SQLite records, and all archives remain intact.
 Old positional repair routes are disabled to prevent their array slicing from

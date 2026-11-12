@@ -1,41 +1,56 @@
 # Running Data Visualizer
 
-### Plots Strava activities with historical Open-Meteo weather
+Plot Strava activities against pace, distance, weather, kudos, private-note
+presence and other metrics. Selecting a point opens a local preview with its
+saved route, primary photo, splits and race analysis.
 
-![Example Graph](./Resources/Preview.png)
+## Run
 
-### SQLite migration
+```sh
+node index.js
+```
 
-Activities still sync to JSON; weather and recovered race analysis are read from
-SQLite by activity ID. Chart controls work locally; use **Sync Strava** to fetch
-new activities. See [storage commands, provenance, and recovery](./docs/storage.md).
+Open `http://localhost:3000`. Node dependencies must be installed, and `python3`
+must be available for SQLite storage, weather and analysis. Keep your existing
+private `config.json` and data files; neither belongs in version control.
 
-Large Strava updates save their progress; use **Resume Sync** to continue across
-batches or rate-limit windows. See [sync and recovery details](./docs/sync.md).
+## Sync and recovery
 
-Saved activities are automatically imported into SQLite after each sync batch.
-If that local step fails, **Retry Activity Import** resumes it without calling
-Strava. See [activity import details](./docs/activity-import.md).
+One button shows the next action: Sync Strava, Resume Sync, Connect Strava, or
+Continue/Retry for import, weather or analysis. Saved local work takes priority
+over another Strava request. During a rate-limit pause, the page shows the known
+reset time and a local countdown. Sync never resumes automatically.
 
-Successful imports start weather processing, continuing automatically until done.
-**Resume Weather** recovers interrupted work; see [weather automation](./docs/weather-automation.md).
+Each Strava batch saves its downloads and imports them into SQLite. Weather
+processing then runs with request throttling, followed by local race analysis.
+Both continue through successful internal batches automatically. Errors and
+interruptions retain completed work and make recovery available on the same
+button. Status updates every second during processing; chart data refreshes
+every five seconds and when stages finish.
 
-Once weather is complete, local race analysis runs automatically. **Resume Analysis**
-and **Retry Analysis** handle pending work independently; see [analysis automation](./docs/analysis-automation.md).
+Activities still sync through JSON. Weather and analysis are linked in SQLite by
+Strava activity ID. Backups, source snapshots, previous versions and calculation
+provenance are retained. The local preview works with a private Strava profile;
+currently it uses the saved primary photo rather than downloading a full gallery.
 
-One workflow button shows the next available action, including connection and
-recovery. It prioritizes unfinished saved processing before another Strava sync;
-per-stage progress stays visible.
+## Documentation
 
-Selecting a chart point shows a local activity preview with its saved route,
-primary photo, stats and weather. Your Strava profile can stay private. See
-[activity preview details](./docs/activity-preview.md).
+- [Storage, preservation and recovery](docs/storage.md)
+- [Sync checkpoints and rate limits](docs/sync.md)
+- [Activity import](docs/activity-import.md)
+- [Weather processing](docs/weather-automation.md)
+- [Race-analysis processing](docs/analysis-automation.md)
+- [Activity preview](docs/activity-preview.md)
 
-### Feature Ideas:
+## Checks
 
--   [x] Improve file structure
--   [x] Make dropdown menus more modular/OO
--   [x] Add support for other activity types
--   [ ] Replace massive JSON file with an actual database
--   [ ] Add an actual readme file with pictures, descriptions etc.
--   [ ] Allow for annotations based on season/injuries/PRs
+```sh
+node --test tests/*.test.js
+python3 -m unittest discover -s tests
+```
+
+The tests use fixtures and mock remote APIs. They do not sync your real activities.
+
+Remaining enhancements include enriching legacy summary activities, refreshing
+edited activities by ID, full photo galleries, and making SQLite the primary
+activity store.

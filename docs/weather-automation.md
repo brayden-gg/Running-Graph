@@ -4,6 +4,9 @@ Restart `node index.js` and refresh after this change. SQLite-primary activity
 storage remains deferred: sync still saves full activity downloads to JSON and
 imports them into SQLite. This step adds weather processing after that import.
 
+The single workflow button displays Continue Weather or Retry Weather when
+recovery is needed; these are labels for the same button, not separate controls.
+
 ## Workflow
 
 1. Sync/Resume completes a bounded Strava batch and saves partial downloads.
@@ -13,10 +16,10 @@ imports them into SQLite. This step adds weather processing after that import.
    one second between request starts. Successful batches continue automatically
    until no work remains. A current cache makes this step a no-op.
 4. The page displays weather progress independently of Strava/import. When the
-   processing finishes, the page reloads saved chart data. **Resume Weather** is
+   processing finishes, the page reloads saved chart data. **Continue Weather** is
    for interrupted work; **Retry Weather** retries errors without syncing Strava.
 
-The same handoff runs after **Retry Activity Import** succeeds. A failed import
+The same handoff runs after **Retry Import** succeeds. A failed import
 leaves weather waiting; a failed/rate-limited Strava batch can still process
 weather for full activities that were successfully saved and imported.
 
@@ -82,6 +85,6 @@ also tested with an unavailable-location fixture, making no external request.
 The live backlog was processed after explicit approval to send 56 activities'
 start coordinates and dates to Open-Meteo. Four bounded batches processed 94
 activities: **56 new weather results** and **38 unavailable-location records**.
-Coverage is now **1566 available**, **603 unavailable**, **zero pending** across
+At that verification snapshot, coverage was **1566 available**, **603 unavailable**, **zero pending** across
 2169 activities. Original JSON files were unchanged. Race analysis was not run
 or modified as part of this stage.

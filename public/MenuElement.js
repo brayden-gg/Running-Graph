@@ -30,8 +30,6 @@ class DropdownMenuElement extends MenuElement {
         this.optionNames = options.optionNames;
         this.optionValues = options.optionValues ?? this.optionNames;
 
-        console.log(this.optionNames, this.optionValues);
-
         let query = new URLSearchParams(window.location.search);
         const requested = query.get(this.queryParamName);
         this.value = this.optionValues.includes(requested) ? requested :
