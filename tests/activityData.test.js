@@ -65,6 +65,7 @@ test("missing, stale, malformed and mismatched weather cannot enter charts as va
 test("chart detail clicks show the local preview and handle missing weather", async () => {
     const nodes = { graph: { getContext: () => ({}) }, widget: {}, "weather-status": {} };
     const context = vm.createContext({
+        scoringDetailsMarkup: require("../public/statePoints").scoringDetailsMarkup,
         previewEscape: require("../public/activityPreview").previewEscape,
         activityPreviewMarkup: require("../public/activityPreview").activityPreviewMarkup, mountActivityPreview: () => () => {},
         console: { log() {} }, document: { getElementById: id => nodes[id] },
@@ -117,7 +118,7 @@ function serverHarness(readAnalysis, options = {}) {
     } };
     const dependencies = {
         express, fs: fakeFs, "node-fetch": options.fetch || (() => { throw new Error("Unexpected network request"); }),
-        dotenv: { config() {} }, "./server/analysisStore": { readAnalysis, previewAnalysis: options.previewAnalysis },
+        dotenv: { config() {} }, "./server/geographyStore": { updateLocation: options.updateLocation || (async () => ({})) }, "./server/analysisStore": { readAnalysis, previewAnalysis: options.previewAnalysis },
         "./server/syncStatus": {
             readSyncStatus: async () => ({ lastSuccessfulSync: null }),
             recordSyncSuccess: options.recordSyncSuccess || (async () => ({})),
@@ -355,4 +356,19 @@ test("browser connection metadata excludes server credentials and tokens", async
     assert.equal(h.response.body.success, true);
     assert.equal(h.response.body.access_token, undefined);
     assert.equal(h.writes(), 1);
+});
+
+test("location corrections validate input and call only the local geography store", async () => {
+    const saved = [];
+    const h = serverHarness(async () => ({}), { updateLocation: async (id, place) => { saved.push([id, place]); return { activity_id: id, place_id: place }; } });
+    await h.routes["/activity-location/:id"]({ params: { id: "11" }, body: { place_id: "US-MA" } }, h.response);
+    assert.deepEqual(saved, [[11, "US-MA"]]);
+    await h.routes["/activity-location/:id"]({ params: { id: "11" }, body: { place_id: null } }, h.response);
+    assert.deepEqual(saved[1], [11, null]);
+    await h.routes["/activity-location/:id"]({ params: { id: "bad" }, body: { place_id: "US-MA" } }, h.response);
+    assert.equal(h.response.code, 400);
+    assert.equal(saved.length, 2);
+    assert.equal(h.imports(), 0);
+    assert.equal(h.weatherStarts(), 0);
+    assert.equal(h.writes(), 0);
 });

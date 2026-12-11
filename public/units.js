@@ -136,6 +136,20 @@ let units = {
         generate: run => run.elapsed_time,
         supportedActivityTypes: "all",
     },
+    year_location_mileage: {
+        title: "Year-to-date Mileage at Current Place",
+        symbol: "Miles",
+        display: val => val.toFixed(1) + " mi",
+        generate: run => run.state_country_points_info?.locationMiles,
+        supportedActivityTypes: ["Run"],
+    },
+    year_state_country_points: {
+        title: "Year-to-date State/Country Points",
+        symbol: "Points",
+        display: val => String(val),
+        generate: run => run.state_country_points,
+        supportedActivityTypes: ["Run"],
+    },
     average_cadence: {
         title: "Cadence",
         symbol: "SPM",

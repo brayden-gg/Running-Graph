@@ -89,6 +89,11 @@ function showDataStatus(extra = "") {
     if (weather.unavailable) parts.push(`${weather.unavailable} activities have no usable historical weather.`);
     if (weather.missing) parts.push(`${weather.missing} activities await weather retrieval.`);
     if (weather.stale) parts.push(`${weather.stale} weather records withheld because the start time or location changed.`);
+    if ([xAxis.value, yAxis.value].some(axis => ["year_state_country_points", "year_location_mileage"].includes(axis))) {
+        if (data.geographyInfo.warning) parts.push(data.geographyInfo.warning);
+        if (data.statePointsInfo.unassigned) parts.push(`State/country points omit ${data.statePointsInfo.unassigned} runs with unassigned locations across saved years; affected totals are partial.`);
+        if (data.statePointsInfo.invalidDates || data.statePointsInfo.invalidDistances) parts.push("Some runs have invalid dates or distances; check the scoring data.");
+    }
     if (extra) parts.push(extra);
     document.getElementById("data-status").textContent = parts.filter(Boolean).join(" ");
 }
@@ -98,6 +103,7 @@ async function loadSavedData() {
     if (!response.ok) throw new Error("Could not load saved activity data");
     data = prepareActivityData(await response.json());
     redrawChart();
+    return data;
 }
 
 const syncButton = document.getElementById("sync-button");
@@ -275,6 +281,14 @@ function makeChart(data) {
                         let xLabel = xMetric.display(tooltipItem.xLabel);
                         let yLabel = yMetric.display(tooltipItem.yLabel);
 
+                        const scoringAxis = "year_state_country_points";
+                        if (xAxis.value === scoringAxis && yAxis.value === scoringAxis) return `${run.name}: ${statePointsTooltip(run)}`;
+                        if (xAxis.value === scoringAxis) xLabel = statePointsTooltip(run);
+                        if (yAxis.value === scoringAxis) yLabel = statePointsTooltip(run);
+
+                        if (xAxis.value === "year_location_mileage") xLabel = locationMileageTooltip(run);
+                        if (yAxis.value === "year_location_mileage") yLabel = locationMileageTooltip(run);
+
                         if (yAxis.value == "race_split_times") {
                             let sameRun = data.datasets[tooltipItem.datasetIndex].data.filter(e => e.run.id == run.id && e.y < tooltipItem.yLabel);
                             if (sameRun.length) {
@@ -363,134 +377,158 @@ function makeChart(data) {
             let { run, weather } = chartData.datasets[category].data[idx];
 
 
-            let widget = document.getElementById("widget");
-
-            let splits_tag = "";
-            let dots = false;
-            const splits = run.laps?.length > 1 ? run.laps : run.splits_standard;
-            if (splits && splits.length > 1) {
-                let show = splits.filter(e => {
-                    let pace = calcPace(e.distance, e.moving_time);
-                    return run.workout_type != 3 || pace < SLOW; //only dont't show it if it's a workout AND the pace is too slow
-                });
-                for (let i = 0; i < show.length; i++) {
-                    let s = show[i];
-                    let pace = calcPace(s.distance, s.moving_time);
-                    if (weather.error || i < 5 || i > show.length - 6 || show.length < 11) {
-                        splits_tag += `<p class = "run split"> ${run.workout_type != 3 && run.workout_type != 1 ? "Lap " + (i + 1) + " - " : ""}
-                                    ${(s.distance / 1609.34).toFixed(1)} Mi - ${run.workout_type == 3 || run.workout_type == 1 ? " Time: " + units.elapsed_time.display(s.elapsed_time, 1) + " - " : ""}
-                                    ${pace.toString()} min/mi</p>`;
-                    } else if (!dots) {
-                        splits_tag += `<p class = "run split"> ... </p>`;
-                        dots = true;
-                    }
-                }
-            }
-
-            const combinedDescription = [run.description, run.private_note].filter(value => typeof value === "string" && value.trim()).join("\n");
-
-            widget._disposeActivityPreview?.();
-            widget.innerHTML = `
-                                ${activityPreviewMarkup(run, weather)}
-                                <p id="weather-status" class="run split" style="clear: both; text-align: center"></p>
-                                ${run.workout_type == 1 ? `<p class="run split" style="clear: both; text-align: center">${run.race_analysis ? "Race analysis is an estimate; inferred inputs need review." : "No linked race analysis available."}</p>` : ""}
-                                <div id="not-analysis">
-                                ${
-                                    combinedDescription
-                                        ? `
-                                <div style="float: left; width: ${!weather.error && splits_tag ? 200 : 400}px; text-align: center; margin-top: 10px">
-                                        <p class="run split"><b>Description:</b></p>
-                                        <p class="run split" style="margin-left: 10px; margin-right: 10px; text-align: center">${previewEscape(combinedDescription).replace(/\n/g, "<br>")}</p>
-                                </div>`
-                                        : ""
-                                }
-                                ${
-                                    splits_tag
-                                        ? `
-                                <div style="float: left; width: ${combinedDescription && !weather.error ? 200 : 400}px; text-align: center; margin-top: 10px">
-                                        <p class="run split"><b>Splits: </b></p>
-                                        ${splits_tag}
-                                </div>`
-                                        : ""
-                                }
-                        </div>
-                                ${
-                                    run.workout_type == 1 && run.race_analysis
-                                        ? `
-                                        <div id="race-analysis" style="float: left; width: 400px; text-align: center; margin-top: 10px; display: none;">
-                                            <div style="float: left; width: 400px; text-align: center; margin-top: 0px;">
-                                                <b>
-                                                    <p class="run split" id="predicted-distance-time"></p>
-                                                </b>
-                                            </div>
-                                            <div style="float: left; width: 200px; text-align: center; margin-top: 0px;">
-                                                    <p class="run split"><b>Adjusted for Flat Course:</b></p>
-                                                    <p id="flat-course" class="run split"></p>
-                                                    <br>
-                                                    <p class="run split"><b>Adjusted for Hilly Course:</b></p>
-                                                    <p id="hilly-course" class="run split"></p>
-                                                    <p class="run split"><input value="68" type="number" id="hills" style="width: 45px"></input>ft Elevation Gain</p>
-                                                    
-                                            </div>
-                                            <div style="float: left; width: 200px; text-align: center; margin-top: 0px;">
-
-                                                    <p class="run split"><b id="eqTimesTitle">Equivalent Times: </b></p>
-                                                    <div id="equivalent-times"></div>
-                                                    <button id="defaultEqButton">Default</button>
-                                                    <button id="flatEqButton" style: "margin-left: 10px; margin-right: 10px">Flat</button>
-                                                    <button id="hillsEqButton">Hills</button>
-                                            </div>
-
-                                        </div>
-                                        <div id = "button-container"style="float: ${splits_tag ? "right" : "left"}; width: ${splits_tag ? "200" : "400"}px; text-align: center; margin-top: 5px;">
-                                            <button id="analysis-toggle-button" style="display: block; margin: auto" onclick="toggleAnalysis()">View Race Analysis</button>
-                                        </div>
-                                        
-                                `
-                                        : ""
-                                }
-                                `;
-
-            widget._disposeActivityPreview = mountActivityPreview(document.getElementById("activity-preview"), run);
-
-            const weatherStatus = document.getElementById("weather-status");
-            weatherStatus.textContent = weather.error || "";
-            weatherStatus.hidden = !weather.error;
-
-            if (run.workout_type == 1 && run.race_analysis) {
-                let predictedRun = {
-                    ...run,
-                    elapsed_time: run.race_analysis.original.elapsed_time,
-                    distance: run.race_analysis.original.distance,
-                };
-
-                document.getElementById("predicted-distance-time").innerText = predictedRun.distance + "m: " + units.elapsed_time.display(predictedRun.elapsed_time, 2);
-
-                setEquivalentTimes(predictedRun, "equivalent_times");
-
-                let flatPara = document.getElementById("flat-course");
-                let hillyPara = document.getElementById("hilly-course");
-                let hillInput = document.getElementById("hills");
-                flatPara.innerText = units.elapsed_time.display(run.race_analysis.toFlat, 1);
-                hillyPara.innerText = Number.isFinite(run.race_analysis.toHilly)
-                    ? units.elapsed_time.display(run.race_analysis.toHilly, 1) : "Choose climbing to calculate";
-
-                let defaultEqButton = document.getElementById("defaultEqButton");
-                let flatEqButton = document.getElementById("flatEqButton");
-                let hillsEqButton = document.getElementById("hillsEqButton");
-                let hillsInput = document.getElementById("hills");
-
-                if (hillsInput) {
-                    defaultEqButton.onclick = () => setEquivalentTimes(predictedRun, "equivalent_times");
-                    flatEqButton.onclick = () => setEquivalentTimes(predictedRun, "flat_equivalent");
-
-                    hillsEqButton.onclick = () => recalculateHills(predictedRun);
-
-                    hillsInput.onchange = () => recalculateHills(predictedRun);
-                }
-            }
+            await showActivityDetails(run, weather, data.geographyOptions || []);
         }
     };
+}
+
+async function showActivityDetails(run, weather, geographyOptions = []) {
+    let widget = document.getElementById("widget");
+
+    let splits_tag = "";
+    let dots = false;
+    const splits = run.laps?.length > 1 ? run.laps : run.splits_standard;
+    if (splits && splits.length > 1) {
+        let show = splits.filter(e => {
+            let pace = calcPace(e.distance, e.moving_time);
+            return run.workout_type != 3 || pace < SLOW; //only dont't show it if it's a workout AND the pace is too slow
+        });
+        for (let i = 0; i < show.length; i++) {
+            let s = show[i];
+            let pace = calcPace(s.distance, s.moving_time);
+            if (weather.error || i < 5 || i > show.length - 6 || show.length < 11) {
+                splits_tag += `<p class = "run split"> ${run.workout_type != 3 && run.workout_type != 1 ? "Lap " + (i + 1) + " - " : ""}
+                            ${(s.distance / 1609.34).toFixed(1)} Mi - ${run.workout_type == 3 || run.workout_type == 1 ? " Time: " + units.elapsed_time.display(s.elapsed_time, 1) + " - " : ""}
+                            ${pace.toString()} min/mi</p>`;
+            } else if (!dots) {
+                splits_tag += `<p class = "run split"> ... </p>`;
+                dots = true;
+            }
+        }
+    }
+
+    const combinedDescription = [run.description, run.private_note].filter(value => typeof value === "string" && value.trim()).join("\n");
+
+    widget._disposeActivityPreview?.();
+    widget.innerHTML = `
+                        ${activityPreviewMarkup(run, weather)}
+                                ${scoringDetailsMarkup(run, geographyOptions)}
+                        <p id="weather-status" class="run split" style="clear: both; text-align: center"></p>
+                        ${run.workout_type == 1 ? `<p class="run split" style="clear: both; text-align: center">${run.race_analysis ? "Race analysis is an estimate; inferred inputs need review." : "No linked race analysis available."}</p>` : ""}
+                        <div id="not-analysis">
+                        ${
+                            combinedDescription
+                                ? `
+                        <div style="float: left; width: ${!weather.error && splits_tag ? 200 : 400}px; text-align: center; margin-top: 10px">
+                                <p class="run split"><b>Description:</b></p>
+                                <p class="run split" style="margin-left: 10px; margin-right: 10px; text-align: center">${previewEscape(combinedDescription).replace(/\n/g, "<br>")}</p>
+                        </div>`
+                                : ""
+                        }
+                        ${
+                            splits_tag
+                                ? `
+                        <div style="float: left; width: ${combinedDescription && !weather.error ? 200 : 400}px; text-align: center; margin-top: 10px">
+                                <p class="run split"><b>Splits: </b></p>
+                                ${splits_tag}
+                        </div>`
+                                : ""
+                        }
+                </div>
+                        ${
+                            run.workout_type == 1 && run.race_analysis
+                                ? `
+                                <div id="race-analysis" style="float: left; width: 400px; text-align: center; margin-top: 10px; display: none;">
+                                    <div style="float: left; width: 400px; text-align: center; margin-top: 0px;">
+                                        <b>
+                                            <p class="run split" id="predicted-distance-time"></p>
+                                        </b>
+                                    </div>
+                                    <div style="float: left; width: 200px; text-align: center; margin-top: 0px;">
+                                            <p class="run split"><b>Adjusted for Flat Course:</b></p>
+                                            <p id="flat-course" class="run split"></p>
+                                            <br>
+                                            <p class="run split"><b>Adjusted for Hilly Course:</b></p>
+                                            <p id="hilly-course" class="run split"></p>
+                                            <p class="run split"><input value="68" type="number" id="hills" style="width: 45px"></input>ft Elevation Gain</p>
+
+                                    </div>
+                                    <div style="float: left; width: 200px; text-align: center; margin-top: 0px;">
+
+                                            <p class="run split"><b id="eqTimesTitle">Equivalent Times: </b></p>
+                                            <div id="equivalent-times"></div>
+                                            <button id="defaultEqButton">Default</button>
+                                            <button id="flatEqButton" style: "margin-left: 10px; margin-right: 10px">Flat</button>
+                                            <button id="hillsEqButton">Hills</button>
+                                    </div>
+
+                                </div>
+                                <div id = "button-container"style="float: ${splits_tag ? "right" : "left"}; width: ${splits_tag ? "200" : "400"}px; text-align: center; margin-top: 5px;">
+                                    <button id="analysis-toggle-button" style="display: block; margin: auto" onclick="toggleAnalysis()">View Race Analysis</button>
+                                </div>
+
+                        `
+                                : ""
+                        }
+                        `;
+
+    widget._disposeActivityPreview = mountActivityPreview(document.getElementById("activity-preview"), run);
+
+    const weatherStatus = document.getElementById("weather-status");
+    weatherStatus.textContent = weather.error || "";
+    weatherStatus.hidden = !weather.error;
+
+    if (run.workout_type == 1 && run.race_analysis) {
+        let predictedRun = {
+            ...run,
+            elapsed_time: run.race_analysis.original.elapsed_time,
+            distance: run.race_analysis.original.distance,
+        };
+
+        document.getElementById("predicted-distance-time").innerText = predictedRun.distance + "m: " + units.elapsed_time.display(predictedRun.elapsed_time, 2);
+
+        setEquivalentTimes(predictedRun, "equivalent_times");
+
+        let flatPara = document.getElementById("flat-course");
+        let hillyPara = document.getElementById("hilly-course");
+        let hillInput = document.getElementById("hills");
+        flatPara.innerText = units.elapsed_time.display(run.race_analysis.toFlat, 1);
+        hillyPara.innerText = Number.isFinite(run.race_analysis.toHilly)
+            ? units.elapsed_time.display(run.race_analysis.toHilly, 1) : "Choose climbing to calculate";
+
+        let defaultEqButton = document.getElementById("defaultEqButton");
+        let flatEqButton = document.getElementById("flatEqButton");
+        let hillsEqButton = document.getElementById("hillsEqButton");
+        let hillsInput = document.getElementById("hills");
+
+        if (hillsInput) {
+            defaultEqButton.onclick = () => setEquivalentTimes(predictedRun, "equivalent_times");
+            flatEqButton.onclick = () => setEquivalentTimes(predictedRun, "flat_equivalent");
+
+            hillsEqButton.onclick = () => recalculateHills(predictedRun);
+
+            hillsInput.onchange = () => recalculateHills(predictedRun);
+        }
+    }
+    const saveButton = document.getElementById("scoring-location-save");
+    if (saveButton) saveButton.onclick = async () => {
+        const select = document.getElementById("scoring-location-select");
+        const status = document.getElementById("scoring-location-status");
+        saveButton.disabled = true;
+        status.textContent = "Saving location…";
+        try {
+            const response = await fetch(`/activity-location/${run.id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ place_id: select.value || null }) });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message || "Could not save location");
+            const updated = await loadSavedData();
+            if (document.getElementById("scoring-location-save") !== saveButton) return;
+            const refreshed = updated.strava.find(activity => activity.id === run.id);
+            await showActivityDetails(refreshed, refreshed.weather, updated.geographyOptions);
+            document.getElementById("scoring-location-status").textContent = "Saved. Year-to-date points recalculated.";
+        } catch (error) { status.textContent = error.message; }
+        finally { saveButton.disabled = false; }
+    };
+
 }
 
 function calcPace(meters, seconds) {

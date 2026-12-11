@@ -1,8 +1,13 @@
 // Shared with the Node regression tests; no dependency on the DOM.
+const buildStatePoints = typeof module !== "undefined" ? require("./statePoints").calculateStatePoints : calculateStatePoints;
 function prepareActivityData(json) {
+    const game = buildStatePoints(json.strava, json.geographyByActivityId || {});
     const analyses = json.analysisByActivityId || {};
     const weatherRecords = json.weatherByActivityId || {};
     return {
+        geographyOptions: json.geographyOptions || [],
+        geographyInfo: json.geographyInfo || {},
+        statePointsInfo: game.info,
         weatherInfo: json.weatherInfo || {},
         analysisInfo: json.analysisInfo || {},
         strava: json.strava.map((activity, index) => {
@@ -19,6 +24,9 @@ function prepareActivityData(json) {
             return {
                 ...activity,
                 index,
+                scoring_location: game.locations[String(activity.id)],
+                state_country_points: game.byActivityId[String(activity.id)]?.points,
+                state_country_points_info: game.byActivityId[String(activity.id)],
                 // Explicitly replace any legacy analysis carried inside an activity.
                 race_analysis: eligible ? record.payload : undefined,
                 analysis_status: eligible ? record.status : "missing",

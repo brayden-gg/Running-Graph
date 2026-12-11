@@ -33,6 +33,15 @@ Strava activity ID. Backups, source snapshots, previous versions and calculation
 provenance are retained. The local preview works with a private Strava profile;
 currently it uses the saved primary photo rather than downloading a full gallery.
 
+## State/country mileage game
+
+The **Year-to-date State/Country Points** axis counts each place's cumulative
+mileage digits (1 point at 1 mile, 2 at 10, 3 at 100, etc.), resetting each local
+calendar year. US states count separately; other countries count as a whole.
+Starting locations are looked up locally, and uncertain totals are marked
+partial. Select a run to review or correct its scoring location.
+See [scoring rules, boundary setup and corrections](docs/state-country-points.md).
+
 ## Documentation
 
 - [Storage, preservation and recovery](docs/storage.md)

@@ -8,6 +8,7 @@ const { runStravaSync, pendingStatus, validateCheckpoint, rateLimitReset } = req
 const activityImporter = require("./server/activityImport");
 const weatherProcessor = require("./server/weatherProcessor");
 const analysisProcessor = require("./server/analysisProcessor");
+const { updateLocation } = require("./server/geographyStore");
 weatherProcessor.onComplete(async () => {
     if ((await activityImporter.status()).phase === "current") await analysisProcessor.start({ automatic: true });
 });
@@ -211,6 +212,17 @@ app.get("/getData", asyncRoute(async (request, response) => {
     } catch (error) {
         response.status(500).json({ message: "Could not load saved activity data" });
     }
+}));
+
+app.post("/activity-location/:id", processingRoute(async (request, response) => {
+    const activityId = Number(request.params.id);
+    const placeId = request.body?.place_id;
+    if (!Number.isSafeInteger(activityId) || activityId <= 0 ||
+        (placeId !== null && (typeof placeId !== "string" || !/^(US-[A-Z]{2}|COUNTRY-[A-Z0-9-]{3})$/.test(placeId)))) {
+        return response.status(400).json({ message: "Choose a valid state or country, or automatic assignment" });
+    }
+    try { response.json(await updateLocation(activityId, placeId)); }
+    catch (_) { response.status(422).json({ message: "Location correction could not be saved. Check the activity and geographic cache." }); }
 }));
 
 app.get("/runCalc/:query", (request, response) => {

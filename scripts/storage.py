@@ -173,10 +173,20 @@ def activity_import_status(source_directory, database):
             "imported_activities": row["activity_count"] if row else 0}
 
 
+def refresh_geography(source_directory, database):
+    from geography import refresh
+    try:
+        return refresh(Path(database).resolve().parent, json.loads((Path(source_directory) / "strava-data.json").read_bytes()))
+    except (OSError, ValueError, sqlite3.Error) as error:
+        # An optional location cache must not undo or block a valid activity import.
+        return {"phase": "failed", "message": str(error)}
+
+
 def sync_import(source_directory, database, archive_directory):
     status = activity_import_status(source_directory, database)
     if status["phase"] == "current":
-        return {**status, "added_activities": 0, "added_versions": 0, "skipped": True}
+        return {**status, "added_activities": 0, "added_versions": 0, "skipped": True,
+                "geography": refresh_geography(source_directory, database)}
     # Reuse the existing validated, transactional importer and exact-byte snapshots.
     before_activities = before_versions = 0
     if Path(database).exists():
@@ -197,7 +207,8 @@ def sync_import(source_directory, database, archive_directory):
         added_activities = connection.execute("SELECT COUNT(*) FROM activities").fetchone()[0] - before_activities
         added_versions = connection.execute("SELECT COUNT(*) FROM activity_versions").fetchone()[0] - before_versions
     return {**result, **activity_import_status(source_directory, database), "skipped": False,
-            "added_activities": added_activities, "added_versions": added_versions}
+            "added_activities": added_activities, "added_versions": added_versions,
+            "geography": refresh_geography(source_directory, database)}
 
 
 def history(database, activity_id):
@@ -285,7 +296,12 @@ def frontend_analysis(database, activities_file):
 
 def frontend_data(database, activities_file):
     from weather import frontend_weather
-    return {**frontend_analysis(database, activities_file), **frontend_weather(database, activities_file)}
+    from geography import frontend
+    try:
+        geography = frontend(Path(database).resolve().parent, json.loads(Path(activities_file).read_bytes()))
+    except (OSError, ValueError, sqlite3.Error):
+        geography = {"geographyByActivityId": {}, "geographyOptions": [], "geographyInfo": {"warning": "Scoring locations are unavailable; check the geographic cache"}}
+    return {**frontend_analysis(database, activities_file), **frontend_weather(database, activities_file), **geography}
 
 
 def main():

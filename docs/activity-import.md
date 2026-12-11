@@ -86,3 +86,7 @@ changes. The import backup and snapshots are under
 The current dataset also contains **127 legacy summary records** inherited from
 the original import. They were retained, not newly downloaded or converted into
 full-detail records. This operation made no Strava requests.
+
+When geographic boundaries are installed, activity import also caches new or
+changed running start locations locally for the [state/country points axis](state-country-points.md).
+This uses its own append-only cache and makes no external requests.

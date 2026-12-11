@@ -47,7 +47,7 @@ async function page() {
             destroy() { destroyed++; }
         },
     });
-    for (const name of ["time.js", "commonEvents.js", "units.js", "MenuElement.js", "activityData.js", "syncController.js", "activityPreview.js", "script.js"]) {
+    for (const name of ["time.js", "commonEvents.js", "units.js", "MenuElement.js", "statePoints.js", "activityData.js", "syncController.js", "activityPreview.js", "script.js"]) {
         vm.runInContext(fs.readFileSync(path.join(__dirname, "../public", name), "utf8"), context, { filename: name });
     }
     await new Promise(resolve => setImmediate(resolve));
@@ -99,4 +99,15 @@ test("one workflow button renders its next action and separate recovery buttons 
         assert.equal(html.includes(`id="${id}"`), false);
         assert.equal(p.nodes[id], undefined);
     }
+});
+
+test("year-to-date state/country points are available on either axis", async () => {
+    const p = await page();
+    p.nodes.x.value = "year_state_country_points";
+    p.nodes.y.value = "year_state_country_points";
+    p.nodes.form.listeners.change();
+    assert.equal(vm.runInContext('xMetric.title', p.context), "Year-to-date State/Country Points");
+    assert.equal(vm.runInContext('yMetric.title', p.context), "Year-to-date State/Country Points");
+    assert.match(p.nodes['data-status'].textContent, /unassigned locations|invalid dates/);
+    assert.deepEqual(p.calls, ['/getData', '/sync-status']);
 });
